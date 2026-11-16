@@ -1,0 +1,235 @@
+// Typed access to the local backend. Every failure becomes an ApiError with a plain message.
+
+export class ApiError extends Error {
+  details: string | null;
+  status: number;
+  constructor(message: string, details: string | null = null, status = 0) {
+    super(message);
+    this.details = details;
+    this.status = status;
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let reply: Response;
+  try {
+    reply = await fetch(path, {
+      method,
+      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (cause) {
+    throw new ApiError(
+      "reddit-miner is not responding. Check that the program is still running, then try again.",
+      cause instanceof Error ? cause.message : null,
+    );
+  }
+  let data: unknown = null;
+  try {
+    data = await reply.json();
+  } catch {
+    data = null;
+  }
+  if (!reply.ok) {
+    const info = (data ?? {}) as { message?: string; details?: string | null };
+    throw new ApiError(
+      info.message ?? "The request could not be completed.",
+      info.details ?? `HTTP ${reply.status}`,
+      reply.status,
+    );
+  }
+  return data as T;
+}
+
+export const get = <T,>(path: string) => request<T>("GET", path);
+export const post = <T,>(path: string, body?: unknown) => request<T>("POST", path, body ?? {});
+export const put = <T,>(path: string, body: unknown) => request<T>("PUT", path, body);
+
+export function toApiError(cause: unknown): ApiError {
+  if (cause instanceof ApiError) return cause;
+  return new ApiError(
+    "Something unexpected happened in the interface.",
+    cause instanceof Error ? cause.message : String(cause),
+  );
+}
+
+// ---- types ----------------------------------------------------------------------------------
+
+export type JobStatus = "queued" | "running" | "paused" | "done" | "failed" | "cancelled";
+
+export interface JobProgress {
+  step?: string;
+  phase?: string;
+  percent?: number;
+  pages_fetched?: number;
+  posts_stored?: number;
+  comments_stored?: number;
+  threads_done?: number;
+  threads_total?: number;
+  eta_sec?: number | null;
+}
+
+export interface LogLine {
+  id: number;
+  ts: number;
+  line: string;
+}
+
+export interface Job {
+  id: number;
+  kind: "fetch" | "build" | "export";
+  subreddit: string;
+  params: Record<string, unknown>;
+  status: JobStatus;
+  control: string | null;
+  progress: JobProgress;
+  error_message: string | null;
+  error_details: string | null;
+  created_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+  updated_at: number;
+  log?: LogLine[];
+}
+
+export interface Project {
+  subreddit: string;
+  posts: number;
+  comments: number;
+  threads: number;
+  removed_posts: number;
+  first_post_utc: number | null;
+  last_post_utc: number | null;
+  fetch: { since_utc: number; until_utc: number; phase: string; comments_mode: string } | null;
+  last_job: Job | null;
+}
+
+export interface Estimate {
+  posts: number;
+  comments: number;
+  requests: number;
+  seconds: number;
+  over_limit: boolean;
+  since_utc: number;
+  until_utc: number;
+}
+
+export interface CoverageDay {
+  date: string;
+  posts: number;
+  fraction: number;
+  low: boolean;
+}
+
+export interface Coverage {
+  available: boolean;
+  posts?: number;
+  first_post_utc?: number | null;
+  last_post_utc?: number | null;
+  median_posts_per_day?: number;
+  days?: CoverageDay[];
+  low_days?: string[];
+  recent_low_days?: string[];
+  scores_not_final?: boolean;
+}
+
+export interface Stats {
+  counts: { posts: number; posts_with_comments_fetched: number; comments: number; threads: number };
+  removed_or_deleted_pct: { posts: number; comments: number };
+  removed_posts: { count: number; by: Record<string, number> };
+  promo_suspect: { threads: number; share_pct: number };
+  top_signal_phrases: { category: string; phrase: string; hits: number; threads: number }[];
+  top_domains: { domain: string; links: number; threads: number }[];
+  top_money_amounts: { amount: string; mentions: number }[];
+  top_brand_candidates: { note: string; items: { phrase: string; threads: number }[] };
+  question_types: { opener: string; count: number; share_pct: number }[];
+}
+
+export interface ThreadRow {
+  id: string;
+  url: string;
+  title: string;
+  flair: string | null;
+  created_utc: number;
+  upvotes: number;
+  num_comments: number;
+  score: number;
+  signals: string[];
+  promo_suspect: boolean;
+  op_reply_count: number;
+  in_pack: boolean;
+}
+
+export interface ThreadList {
+  total: number;
+  items: ThreadRow[];
+  flairs: string[];
+  pack: string[];
+  signal_types: string[];
+}
+
+export interface ThreadComment {
+  id: string;
+  author: string | null;
+  depth: number;
+  score: number | null;
+  text: string;
+}
+
+export interface ThreadDetail extends Omit<ThreadRow, "signals"> {
+  subreddit: string;
+  body: string;
+  score_breakdown: Record<string, unknown>;
+  matched_signals: Record<string, Record<string, number>>;
+  domains: Record<string, number>;
+  money_mentions: { text: string; context: string }[];
+  brand_candidates: string[];
+  comments: ThreadComment[];
+  removed_by: string | null;
+}
+
+export interface SignalsData {
+  lang: string;
+  build_language: string;
+  languages: string[];
+  categories: string[];
+  lists: Record<string, string[]>;
+  file: string;
+}
+
+export interface SignalsTestResult {
+  matches: Record<string, Record<string, number>>;
+  promo_suspect: boolean;
+  total_hits: number;
+}
+
+export interface ExportFormat {
+  format: string;
+  path: string;
+  exists: boolean;
+  files: number;
+  bytes: number;
+  modified: number | null;
+}
+
+export interface ExportsInfo {
+  dir: string;
+  exists: boolean;
+  formats: ExportFormat[];
+  chunks: { name: string; tokens: number }[];
+  prompts: { id: number; title: string; prompt: string }[];
+  pack_size: number;
+  threads: number;
+  chunk_token_limit: number;
+}
+
+export interface SettingsData {
+  rate_limit_per_sec: number;
+  language: string;
+  languages: string[];
+  data_folder: string;
+  next_data_folder: string;
+  salt: string;
+  version: string;
+  restart_required?: boolean;
+}
