@@ -18,7 +18,7 @@ from .api import ApiError, ArcticShiftClient
 from .build import build as run_build
 from .config import load_config
 from .export import run_export
-from .fetch import ASSUMED_PAGE_SIZE, FetchInterrupted, FetchStopped, run_fetch
+from .fetch import DEFAULT_MAX_COMMENTS_PER_POST, FetchInterrupted, FetchStopped, run_fetch
 from .query import get_pack
 
 ACTIVE = ("queued", "running")
@@ -100,31 +100,13 @@ def recover_interrupted(conn: sqlite3.Connection) -> int:
     return cur.rowcount
 
 
-def fetch_progress(raw: dict, posts_stored: int, comments_stored: int, rate: float) -> dict:
-    """Turn the engine's page counters into a percentage and an ETA."""
-    pages = raw.get("pages_fetched") or 0
-    est_requests = raw.get("estimated_requests")
-    remaining = None
-    if raw.get("phase") == "done":
-        fraction, remaining = 1.0, 0
-    elif raw.get("comments_mode") == "top-posts":
-        post_pages = max(1, -(-(raw.get("estimated_posts") or 0) // ASSUMED_PAGE_SIZE))
-        total = raw.get("threads_total") or 0
-        if raw.get("phase") == "posts":
-            fraction = 0.15 * min(1.0, pages / post_pages)
-            remaining = max(0, (est_requests or 0) - pages) if est_requests else None
-        else:
-            done = raw.get("threads_done") or 0
-            fraction = 0.15 + 0.85 * (done / total if total else 1.0)
-            remaining = max(0, total - done)
-    else:
-        fraction = min(0.99, pages / est_requests) if est_requests else 0.0
-        remaining = max(0, est_requests - pages) if est_requests else None
-    eta = round(remaining / rate) if remaining is not None and rate > 0 else None
-    return {"step": "fetch", "phase": raw.get("phase"), "percent": round(100 * fraction, 1),
-            "pages_fetched": pages, "posts_stored": posts_stored,
+def fetch_progress(raw: dict, posts_stored: int, comments_stored: int) -> dict:
+    """The engine's progress report plus what is stored, in the shape the UI shows."""
+    return {"step": "fetch", "phase": raw.get("phase"),
+            "percent": round(100 * (raw.get("fraction") or 0.0), 1),
+            "pages_fetched": raw.get("pages_fetched") or 0, "posts_stored": posts_stored,
             "comments_stored": comments_stored, "threads_done": raw.get("threads_done") or 0,
-            "threads_total": raw.get("threads_total") or 0, "eta_sec": eta,
+            "threads_total": raw.get("threads_total") or 0, "eta_sec": raw.get("eta_sec"),
             "since_utc": raw.get("since_utc"), "until_utc": raw.get("until_utc")}
 
 
@@ -215,7 +197,7 @@ class Worker:
                                  ).fetchone()[0]
             comments = conn.execute("SELECT COUNT(*) FROM comments WHERE subreddit=?",
                                     (sub,)).fetchone()[0]
-            set_progress(fetch_progress(raw, posts, comments, cfg.rate_limit_per_sec))
+            set_progress(fetch_progress(raw, posts, comments))
 
         try:
             if job["kind"] == "fetch":
@@ -229,6 +211,8 @@ class Worker:
                               comments_mode=params.get("comments_mode") or "top-posts",
                               yes=bool(params.get("yes")), echo=log,
                               keep_mod_removed=bool(params.get("keep_mod_removed")),
+                              max_comments_per_post=params.get(
+                                  "max_comments_per_post", DEFAULT_MAX_COMMENTS_PER_POST),
                               progress=on_fetch_progress, should_stop=lambda: bool(control()))
                 finally:
                     client.close()

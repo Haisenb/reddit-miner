@@ -6,6 +6,7 @@ import json
 import math
 import sqlite3
 import statistics
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
@@ -17,6 +18,16 @@ DAY = 86400
 ASSUMED_PAGE_SIZE = 100          # limit=auto returns 100-1000; estimate with the worst case
 MAX_UNATTENDED_SEC = 2 * 3600    # longer estimates need --yes
 LOW_DAY_RATIO = 0.3              # a day under 30% of the median daily volume is suspicious
+DEFAULT_MAX_COMMENTS_PER_POST = 1000   # top-posts mode; 0 means no cap
+# The archive needs about this long to answer one page (measured on real runs: 245 requests
+# in 425 s and 255 in 469 s), so a request costs more than the 1 second rate limit suggests.
+TYPICAL_RESPONSE_SEC = 1.7
+PACE_AFTER_REQUESTS = 5          # from here on, the measured time per request is used
+
+
+def request_seconds(rate: float) -> float:
+    """Expected seconds per request before anything has been measured."""
+    return max(1.0 / rate, TYPICAL_RESPONSE_SEC) if rate > 0 else 0.0
 
 
 class FetchStopped(Exception):
@@ -64,24 +75,33 @@ def fmt_duration(seconds: float) -> str:
 
 
 def estimate(client: ArcticShiftClient, sub: str, since: int, until: int, mode: str,
-             max_posts: int, rate: float) -> dict:
-    """Ask the count endpoint how big the window is and turn that into a run-time estimate."""
+             max_posts: int, rate: float,
+             max_comments_per_post: int | None = DEFAULT_MAX_COMMENTS_PER_POST) -> dict:
+    """Ask the count endpoint how big the window is and turn that into a run-time estimate.
+
+    This is an upper bound made before any post is known. Once the posts are downloaded the
+    run replaces it with an estimate from the real comment count of every selected post.
+    """
     posts = client.count(sub, "posts", since, until)
     comments = client.count(sub, "comments", since, until)
     post_pages = max(1, math.ceil(posts / ASSUMED_PAGE_SIZE))
-    comment_pages = math.ceil(comments / ASSUMED_PAGE_SIZE)
     if mode == "top-posts":
+        selected = min(max_posts, posts)
+        wanted = min(comments, selected * max_comments_per_post) if max_comments_per_post \
+            else comments
         # one request per selected post, plus extra pages for long threads (upper bound)
-        requests = post_pages + min(max_posts, posts) + comment_pages
+        requests = post_pages + selected + math.ceil(wanted / ASSUMED_PAGE_SIZE)
     else:
-        requests = post_pages + max(1, comment_pages)
-    seconds = requests / rate if rate > 0 else 0
-    return {"posts": posts, "comments": comments, "requests": requests, "seconds": seconds}
+        wanted = comments
+        requests = post_pages + max(1, math.ceil(comments / ASSUMED_PAGE_SIZE))
+    return {"posts": posts, "comments": comments, "comments_to_fetch": wanted,
+            "requests": requests, "seconds": requests * request_seconds(rate)}
 
 
 def _paginate(client: ArcticShiftClient, kind: str, params: dict, cursor: int | None,
-              on_page: Callable[[list[dict], int], None]) -> None:
+              on_page: Callable[[list[dict], int], bool | None]) -> None:
     """Walk created_utc ascending from `cursor` (inclusive), calling on_page(rows, new_cursor).
+    Paging stops early when on_page returns True.
 
     The API's `after` is exclusive, so each request asks for after=cursor-1 and the rows already
     seen at the boundary second are filtered out. Nothing sharing a timestamp is skipped.
@@ -99,8 +119,7 @@ def _paginate(client: ArcticShiftClient, kind: str, params: dict, cursor: int | 
         else:
             boundary = {r["id"] for r in rows if int(r["created_utc"]) == max_ts}
             cursor = max_ts
-        on_page(fresh, cursor)
-        if len(rows) < ASSUMED_PAGE_SIZE:
+        if on_page(fresh, cursor) or len(rows) < ASSUMED_PAGE_SIZE:
             return   # limit=auto always fills at least 100 rows when more exist
 
 
@@ -125,12 +144,19 @@ def run_fetch(conn: sqlite3.Connection, cfg: Config, client: ArcticShiftClient, 
               echo: Callable[[str], None], now: int | None = None,
               keep_mod_removed: bool = False,
               progress: Callable[[dict], None] | None = None,
-              should_stop: Callable[[], bool] | None = None) -> dict:
+              should_stop: Callable[[], bool] | None = None,
+              max_comments_per_post: int | None = DEFAULT_MAX_COMMENTS_PER_POST) -> dict:
     """Run (or resume) a fetch. `progress` receives a dict after every page; `should_stop` is
-    asked after every page and, when true, ends the run with FetchInterrupted."""
+    asked after every page and, when true, ends the run with FetchInterrupted.
+
+    In top-posts mode at most `max_comments_per_post` comments are downloaded per post (the
+    earliest ones, because the archive only pages by time); 0 or None means no cap.
+    """
     now = now if now is not None else now_ts()
+    cap = int(max_comments_per_post or 0) if comments_mode == "top-posts" else 0
     arg_values = {"days": days, "since": since, "until": until, "mode": comments_mode,
-                  "min_post_score": min_post_score, "max_posts": max_posts}
+                  "min_post_score": min_post_score, "max_posts": max_posts,
+                  "max_comments_per_post": cap}
     if keep_mod_removed:
         arg_values["keep_mod_removed"] = True
     args = json.dumps(arg_values, sort_keys=True)
@@ -150,7 +176,7 @@ def run_fetch(conn: sqlite3.Connection, cfg: Config, client: ArcticShiftClient, 
     echo(f"Window: {fmt_ts(since_ts)} to {fmt_ts(until_ts)}")
     try:
         est = estimate(client, sub, since_ts, until_ts, comments_mode, max_posts,
-                       cfg.rate_limit_per_sec)
+                       cfg.rate_limit_per_sec, cap)
     except ApiError as exc:
         if not yes:
             raise FetchStopped(f"Could not get an estimate from the count endpoint ({exc}). "
@@ -158,7 +184,7 @@ def run_fetch(conn: sqlite3.Connection, cfg: Config, client: ArcticShiftClient, 
         echo(f"Warning: no estimate available ({exc}); continuing because of --yes.")
     else:
         echo(f"Estimate: about {est['posts']:,} posts and {est['comments']:,} comments in the "
-             f"window; up to {est['requests']:,} requests, roughly "
+             f"window; up to {est['requests']:,} requests, at most roughly "
              f"{fmt_duration(est['seconds'])} at {cfg.rate_limit_per_sec:g} request/sec.")
         if est["posts"] == 0:
             echo("Warning: the archive reports no posts here. Check the subreddit name and dates.")
@@ -185,6 +211,37 @@ def run_fetch(conn: sqlite3.Connection, cfg: Config, client: ArcticShiftClient, 
         conn.execute(f"UPDATE fetch_state SET {sets} WHERE subreddit=?", (*fields.values(), sub))
 
     counters = {"phase": "posts", "threads_done": 0, "threads_total": 0}
+    clock = {"start": time.monotonic(), "requests": client.requests_made, "page_rows":
+             ASSUMED_PAGE_SIZE}
+    plan: dict = {"weights": {}, "done": set()}   # top-posts: expected requests per post
+
+    def pace() -> float:
+        """Seconds per request: measured on this run once there is enough to measure."""
+        made = client.requests_made - clock["requests"]
+        if made >= PACE_AFTER_REQUESTS:
+            return (time.monotonic() - clock["start"]) / made
+        return request_seconds(cfg.rate_limit_per_sec)
+
+    def post_weight(num_comments: int) -> int:
+        wanted = min(num_comments, cap) if cap else num_comments
+        return max(1, math.ceil(wanted / clock["page_rows"]))
+
+    def outlook(pages: int) -> tuple[float, float | None]:
+        """(fraction done, seconds left) from what is known right now."""
+        est_requests = est["requests"] if est else None
+        if counters["phase"] == "done":
+            return 1.0, 0.0
+        if comments_mode == "top-posts" and counters["phase"] == "comments" and plan["weights"]:
+            total = sum(plan["weights"].values())
+            left = sum(w for pid, w in plan["weights"].items() if pid not in plan["done"])
+            return 0.15 + 0.85 * (1 - left / total), left * pace()
+        if est_requests is None:
+            return 0.0, None
+        left = max(1, est_requests - pages)
+        if comments_mode == "top-posts":      # still downloading posts
+            post_pages = max(1, math.ceil(est["posts"] / ASSUMED_PAGE_SIZE))
+            return 0.15 * min(1.0, pages / post_pages), left * pace()
+        return min(0.99, pages / est_requests), left * pace()
 
     def page_done() -> None:
         conn.execute("UPDATE fetch_state SET pages_fetched=pages_fetched+1 WHERE subreddit=?",
@@ -197,9 +254,10 @@ def run_fetch(conn: sqlite3.Connection, cfg: Config, client: ArcticShiftClient, 
         if progress:
             pages = conn.execute("SELECT pages_fetched FROM fetch_state WHERE subreddit=?",
                                  (sub,)).fetchone()[0]
+            fraction, seconds_left = outlook(pages)
             progress({**counters, "pages_fetched": pages, "comments_mode": comments_mode,
-                      "estimated_posts": est["posts"] if est else None,
-                      "estimated_requests": est["requests"] if est else None,
+                      "fraction": fraction,
+                      "eta_sec": None if seconds_left is None else round(seconds_left),
                       "since_utc": since_ts, "until_utc": until_ts})
         if should_stop and should_stop():
             raise FetchInterrupted()
@@ -252,22 +310,47 @@ def run_fetch(conn: sqlite3.Connection, cfg: Config, client: ArcticShiftClient, 
                 "SELECT id FROM posts WHERE subreddit=? AND comments_fetched_at>=?",
                 (sub, started_at))}
             counters["threads_total"] = len(selected)
+            # the real comment count of every selected post replaces the first rough estimate
+            counts = {r["id"]: r["num_comments"] for r in conn.execute(
+                "SELECT id, num_comments FROM posts WHERE subreddit=? AND created_utc>=? "
+                "AND created_utc<?", (sub, since_ts, until_ts))}
+            plan["weights"] = {pid: post_weight(counts.get(pid, 0)) for pid in selected}
+            plan["done"] = set(done_ids)
+            expected = sum(min(counts.get(p, 0), cap) if cap else counts.get(p, 0)
+                           for p in selected)
+            to_do = sum(w for p, w in plan["weights"].items() if p not in plan["done"])
+            echo(f"These posts hold about {sum(counts.get(p, 0) for p in selected):,} comments; "
+                 f"{expected:,} will be downloaded"
+                 + (f" (at most {cap:,} per post)" if cap else "")
+                 + f". About {to_do:,} requests, roughly {fmt_duration(to_do * pace())}.")
             for index, pid in enumerate(selected, 1):
                 counters["threads_done"] = index - 1
                 if pid in done_ids:
                     continue
                 state = _state(conn, sub)
                 cursor = state["comments_cursor"] if state["current_post_id"] == pid else None
+                have = conn.execute("SELECT COUNT(*) FROM comments WHERE link_id=?",
+                                    ("t3_" + pid,)).fetchone()[0] if cursor is not None else 0
+                fetched = {"n": have}
 
-                def on_thread(rows: list[dict], new_cursor: int, pid: str = pid) -> None:
+                def on_thread(rows: list[dict], new_cursor: int, pid: str = pid,
+                              fetched: dict = fetched) -> bool:
                     upsert_comments(conn, rows, cfg)
+                    fetched["n"] += len(rows)
+                    if len(rows) > clock["page_rows"]:      # the server gives bigger pages
+                        clock["page_rows"] = len(rows)
+                        for other in plan["weights"]:
+                            if other not in plan["done"]:
+                                plan["weights"][other] = post_weight(counts.get(other, 0))
                     checkpoint(current_post_id=pid, comments_cursor=new_cursor)
                     page_done()
+                    return bool(cap) and fetched["n"] >= cap
 
                 _paginate(client, "comments", {"link_id": pid}, cursor, on_thread)
                 conn.execute("UPDATE posts SET comments_fetched_at=? WHERE id=?", (now_ts(), pid))
                 checkpoint(current_post_id=None, comments_cursor=None)
                 conn.commit()
+                plan["done"].add(pid)
                 counters["threads_done"] = index
                 if index % 25 == 0 or index == len(selected):
                     echo(f"  comments: {index:,}/{len(selected):,} posts done")

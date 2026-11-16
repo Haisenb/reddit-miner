@@ -59,6 +59,7 @@ class FetchRequest(BaseModel):
     min_post_score: Optional[int] = None
     max_posts: int = Field(2000, ge=1, le=1_000_000)
     keep_mod_removed: bool = False
+    max_comments_per_post: int = Field(1000, ge=0, le=10_000_000)   # 0 = no cap
     yes: bool = False
 
 
@@ -195,7 +196,7 @@ def create_app(home: Path | None = None, start_worker: bool = True) -> FastAPI:
         client = ArcticShiftClient(cfg)
         try:
             est = estimate(client, sub, since, until, body.comments_mode, body.max_posts,
-                           cfg.rate_limit_per_sec)
+                           cfg.rate_limit_per_sec, body.max_comments_per_post)
         except ApiError as exc:
             raise UserError("The Reddit archive (Arctic Shift) did not answer, so the size of "
                             "this run could not be estimated. Try again in a minute.",
@@ -222,7 +223,8 @@ def create_app(home: Path | None = None, start_worker: bool = True) -> FastAPI:
                 window_of(body)
                 params = body.model_dump(include={"days", "since", "until", "comments_mode",
                                                   "min_post_score", "max_posts",
-                                                  "keep_mod_removed", "yes"})
+                                                  "keep_mod_removed", "yes",
+                                                  "max_comments_per_post"})
             elif body.kind == "build":
                 if not conn.execute("SELECT 1 FROM posts WHERE subreddit=? LIMIT 1",
                                     (sub,)).fetchone():

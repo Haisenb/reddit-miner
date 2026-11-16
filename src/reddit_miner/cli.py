@@ -48,6 +48,10 @@ def fetch(
         "top-posts", "--comments",
         help="top-posts: comments for the top posts only. all: every comment in the window."),
     yes: bool = typer.Option(False, "--yes", help="Go ahead even if the estimate is over 2 hours."),
+    max_comments_per_post: int = typer.Option(
+        1000, "--max-comments-per-post",
+        help="With --comments top-posts: download at most this many comments per post "
+             "(the earliest ones). 0 = no limit."),
     keep_mod_removed: bool = typer.Option(
         False, "--keep-mod-removed",
         help="Keep the text of posts removed by moderators when the archive still has it. "
@@ -69,7 +73,8 @@ def fetch(
     try:
         run_fetch(conn, cfg, client, sub, days=days, since=since, until=until,
                   min_post_score=min_post_score, max_posts=max_posts, comments_mode=comments,
-                  yes=yes, echo=typer.echo, keep_mod_removed=keep_mod_removed)
+                  yes=yes, echo=typer.echo, keep_mod_removed=keep_mod_removed,
+                  max_comments_per_post=max(max_comments_per_post, 0))
     except FetchStopped as exc:
         typer.echo(str(exc))
         raise typer.Exit(code=2) from None

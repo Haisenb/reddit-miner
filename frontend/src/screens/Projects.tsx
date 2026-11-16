@@ -27,6 +27,7 @@ export function ProjectsScreen() {
   const [mode, setMode] = useState<"top-posts" | "all">("top-posts");
   const [minScore, setMinScore] = useState("");
   const [maxPosts, setMaxPosts] = useState("2000");
+  const [maxComments, setMaxComments] = useState("1000");
   const [keepRemoved, setKeepRemoved] = useState(false);
   const [estimate, setEstimate] = useState<Estimate | null>(null);
   const [confirmLong, setConfirmLong] = useState(false);
@@ -49,7 +50,10 @@ export function ProjectsScreen() {
     ? "Enter a whole number of 1 or more." : null;
   const minScoreError = minScore !== "" && !Number.isInteger(Number(minScore))
     ? "Enter a whole number, or leave this empty." : null;
-  const valid = !nameError && !rangeError && !maxPostsError && !minScoreError;
+  const maxCommentsValue = Number(maxComments);
+  const maxCommentsError = mode === "top-posts" && !(maxComments !== "" && Number.isInteger(maxCommentsValue) && maxCommentsValue >= 0)
+    ? "Enter a whole number. 0 means no limit." : null;
+  const valid = !nameError && !rangeError && !maxPostsError && !minScoreError && !maxCommentsError;
 
   function changed() {
     setEstimate(null);
@@ -63,6 +67,7 @@ export function ProjectsScreen() {
       ...rangeRequest(preset, since, until),
       comments_mode: mode,
       max_posts: mode === "top-posts" ? maxPostsValue : 2000,
+      max_comments_per_post: mode === "top-posts" ? maxCommentsValue : 0,
       min_post_score: minScore === "" ? null : Number(minScore),
       keep_mod_removed: keepRemoved,
     };
@@ -167,7 +172,7 @@ export function ProjectsScreen() {
             </p>
           </fieldset>
 
-          <div className="grid gap-6 md:grid-cols-3">
+          <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-4">
             <fieldset>
               <legend className="mb-1.5 text-[13px] font-medium text-ink">Comments</legend>
               <div className="inline-flex rounded-md border border-line-strong bg-surface p-0.5" role="radiogroup" aria-label="Comments">
@@ -194,6 +199,9 @@ export function ProjectsScreen() {
             <Field label="Max posts" hint="How many top posts get their comments." error={touched ? maxPostsError : null}>
               {(props) => <input {...props} type="number" min={1} inputMode="numeric" className={inputClass} value={maxPosts} disabled={mode === "all"} onChange={(e) => { setMaxPosts(e.target.value); changed(); }} />}
             </Field>
+            <Field label="Max comments per post" hint="The earliest comments of each post are kept. 0 means no limit." error={touched ? maxCommentsError : null}>
+              {(props) => <input {...props} type="number" min={0} inputMode="numeric" className={inputClass} value={maxComments} disabled={mode === "all"} onChange={(e) => { setMaxComments(e.target.value); changed(); }} />}
+            </Field>
             <Field label="Min post score (optional)" hint="Skip comments for posts below this upvote score." error={touched ? minScoreError : null}>
               {(props) => <input {...props} type="number" inputMode="numeric" className={inputClass} placeholder="No minimum" value={minScore} onChange={(e) => { setMinScore(e.target.value); changed(); }} />}
             </Field>
@@ -217,8 +225,11 @@ export function ProjectsScreen() {
               <dl className="mt-2 grid grid-cols-3 gap-4 text-sm">
                 <div><dt className="text-[12px] uppercase tracking-wide text-faint">Posts</dt><dd className="text-lg font-semibold tabular-nums">{num(estimate.posts)}</dd></div>
                 <div><dt className="text-[12px] uppercase tracking-wide text-faint">Comments</dt><dd className="text-lg font-semibold tabular-nums">{num(estimate.comments)}</dd></div>
-                <div><dt className="text-[12px] uppercase tracking-wide text-faint">Run time</dt><dd className="text-lg font-semibold tabular-nums">about {duration(estimate.seconds)}</dd></div>
+                <div><dt className="text-[12px] uppercase tracking-wide text-faint">Run time</dt><dd className="text-lg font-semibold tabular-nums">up to {duration(estimate.seconds)}</dd></div>
               </dl>
+              <p className="mt-2 text-[13px] text-muted">
+                This is an upper limit made before the posts are known. Once the posts are downloaded, the Run screen shows a time based on the real number of comments under each post.
+              </p>
               {estimate.posts === 0 ? (
                 <p className="mt-2 text-[13px] text-warn">The archive reports no posts here. Check the subreddit name and the dates.</p>
               ) : null}

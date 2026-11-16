@@ -231,9 +231,10 @@ def test_estimate_over_two_hours_stops_and_asks_for_yes(home, server):
 
 def test_estimate_arithmetic(cfg, server):
     server.count_override = {"posts": 5000, "comments": 80_000}
-    est = fetch.estimate(ArcticShiftClient(cfg), SUB, SINCE, UNTIL, "top-posts", 2000, 1.0)
+    est = fetch.estimate(ArcticShiftClient(cfg), SUB, SINCE, UNTIL, "top-posts", 2000, 1.0, 0)
     pages = -(-5000 // PAGE_SIZE)
-    assert est == {"posts": 5000, "comments": 80_000, "seconds": float(est["requests"]),
+    assert est == {"posts": 5000, "comments": 80_000, "comments_to_fetch": 80_000,
+                   "seconds": est["requests"] * fetch.TYPICAL_RESPONSE_SEC,
                    "requests": pages + 2000 + -(-80_000 // PAGE_SIZE)}
 
 

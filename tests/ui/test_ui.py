@@ -197,8 +197,8 @@ def test_date_presets_convert_to_the_right_range_and_request(page):
         page.get_by_role("button", name="Estimate").click()
     assert sent.value.post_data_json == {
         "subreddit": "Bookkeeping", "since": "2026-10-10", "until": "2026-10-12",
-        "comments_mode": "top-posts", "max_posts": 2000, "min_post_score": None,
-        "keep_mod_removed": False}
+        "comments_mode": "top-posts", "max_posts": 2000, "max_comments_per_post": 1000,
+        "min_post_score": None, "keep_mod_removed": False}
 
 
 def test_validation_and_plain_errors(page, server):
