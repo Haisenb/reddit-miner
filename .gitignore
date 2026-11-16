@@ -3,6 +3,7 @@
 /config.yaml
 /reddit_miner.db
 /reddit_miner.db-*
+/reddit_miner.lock
 /exports/
 /signals.yaml
 /signals.nl.yaml

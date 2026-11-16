@@ -42,6 +42,65 @@ EXPORT_FILES = {"threads_jsonl": "threads.jsonl", "threads_md": "threads_md", "c
 LANGUAGES = ("en", "nl")
 
 
+class AlreadyRunning(Exception):
+    """Another reddit-miner is already serving this data folder."""
+
+
+class DataFolderLock:
+    """An operating-system lock on <data folder>/reddit_miner.lock.
+
+    It is released automatically if the program dies, so a stale file never blocks a start.
+    """
+
+    def __init__(self, home: Path, url: str = ""):
+        self.path = Path(home) / "reddit_miner.lock"
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._file = open(self.path, "a+b")
+        try:
+            self._lock()
+        except OSError:
+            other = self._read()
+            self._file.close()
+            where = f" It is open at {other}." if other else ""
+            raise AlreadyRunning(
+                f"reddit-miner is already running on this data folder ({home}).{where} "
+                "Use that window, or close the other reddit-miner first.") from None
+        self._file.seek(0)
+        self._file.truncate()
+        self._file.write(url.encode("utf-8"))
+        self._file.flush()
+
+    def _read(self) -> str:
+        try:
+            return self.path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    def _lock(self) -> None:
+        if sys.platform == "win32":
+            import msvcrt
+            self._file.seek(1 << 20)      # lock a byte far past the text so it stays readable
+            msvcrt.locking(self._file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(self._file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def release(self) -> None:
+        if self._file.closed:
+            return
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                self._file.seek(1 << 20)
+                msvcrt.locking(self._file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self._file.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        self._file.close()
+
+
 class UserError(Exception):
     """An error with a plain-language message for the UI, plus optional technical details."""
 
@@ -92,7 +151,10 @@ class SettingsBody(BaseModel):
     data_folder: Optional[str] = None
 
 
-def create_app(home: Path | None = None, start_worker: bool = True) -> FastAPI:
+def create_app(home: Path | None = None, start_worker: bool = True,
+               lock: DataFolderLock | None = None) -> FastAPI:
+    """The app for one data folder. Only one running app may use a data folder at a time: it
+    takes the folder's lock at start-up (unless the caller already holds it and passes it)."""
     home = Path(home) if home else home_dir()
     worker = jobs.Worker(home)
 
@@ -106,12 +168,17 @@ def create_app(home: Path | None = None, start_worker: bool = True) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        with database() as conn:
-            jobs.recover_interrupted(conn)   # unfinished jobs from last time show as paused
-        if start_worker:
-            worker.start()
-        yield
-        worker.stop()
+        held = lock or DataFolderLock(home)   # raises AlreadyRunning for a second server
+        try:
+            with database() as conn:
+                jobs.recover_interrupted(conn)   # unfinished jobs from last time show as paused
+            if start_worker:
+                worker.start()
+            yield
+            worker.stop()
+        finally:
+            if lock is None:
+                held.release()
 
     app = FastAPI(title="reddit-miner", version=__version__, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
@@ -169,7 +236,8 @@ def create_app(home: Path | None = None, start_worker: bool = True) -> FastAPI:
     def job_view(job: dict) -> dict:
         return {k: job[k] for k in ("id", "kind", "subreddit", "params", "status", "control",
                                     "progress", "error_message", "error_details", "created_at",
-                                    "started_at", "finished_at", "updated_at")}
+                                    "started_at", "finished_at", "updated_at")} | {
+                                        "queue": job.get("queue")}
 
     # ---- general ---------------------------------------------------------------------------
 
@@ -598,7 +666,16 @@ def serve(port: int | None = None, open_browser: bool = True) -> None:
         return
     port = choose_port(preferred)
     url = f"http://{HOST}:{port}"
-    print(f"reddit-miner UI: {url}  (data folder: {home_dir()})\nPress Ctrl+C to stop.")
-    if open_browser:
-        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
-    uvicorn.run(create_app(), host=HOST, port=port, log_level="warning")
+    home = home_dir()
+    try:
+        lock = DataFolderLock(home, url)
+    except AlreadyRunning as exc:
+        print(str(exc))
+        raise SystemExit(1) from None
+    try:
+        print(f"reddit-miner UI: {url}  (data folder: {home})\nPress Ctrl+C to stop.", flush=True)
+        if open_browser:
+            threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+        uvicorn.run(create_app(home, lock=lock), host=HOST, port=port, log_level="warning")
+    finally:
+        lock.release()

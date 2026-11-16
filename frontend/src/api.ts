@@ -89,6 +89,7 @@ export interface Job {
   started_at: number | null;
   finished_at: number | null;
   updated_at: number;
+  queue?: { position: number; jobs_ahead: number; waiting_for: { id: number; kind: string; subreddit: string } | null } | null;
   log?: LogLine[];
 }
 

@@ -41,18 +41,40 @@ def create_job(conn: sqlite3.Connection, kind: str, sub: str, params: dict) -> d
     return get_job(conn, cur.lastrowid)
 
 
+def queue_info(conn: sqlite3.Connection, job: dict) -> dict | None:
+    """For a waiting job: its place in the queue and the job it is waiting for."""
+    if job["status"] != "queued":
+        return None
+    ahead = conn.execute(
+        "SELECT id, kind, subreddit, status FROM jobs WHERE status='running' "
+        "OR (status='queued' AND id<?) ORDER BY (status='running') DESC, id", (job["id"],)
+    ).fetchall()
+    queued_ahead = sum(1 for r in ahead if r["status"] == "queued")
+    first = ahead[0] if ahead else None
+    return {"position": queued_ahead + 1, "jobs_ahead": len(ahead),
+            "waiting_for": {"id": first["id"], "kind": first["kind"],
+                            "subreddit": first["subreddit"]} if first else None}
+
+
 def get_job(conn: sqlite3.Connection, job_id: int) -> dict | None:
     row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-    return _row(row) if row else None
+    if row is None:
+        return None
+    job = _row(row)
+    job["queue"] = queue_info(conn, job)
+    return job
 
 
 def list_jobs(conn: sqlite3.Connection, sub: str | None = None, limit: int = 30) -> list[dict]:
     if sub:
         rows = conn.execute("SELECT * FROM jobs WHERE subreddit=? ORDER BY id DESC LIMIT ?",
-                            (sub, limit))
+                            (sub, limit)).fetchall()
     else:
-        rows = conn.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,))
-    return [_row(r) for r in rows]
+        rows = conn.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    found = [_row(r) for r in rows]
+    for job in found:
+        job["queue"] = queue_info(conn, job)
+    return found
 
 
 def active_job(conn: sqlite3.Connection, sub: str) -> dict | None:
@@ -137,17 +159,54 @@ class Worker:
         self._wake.set()
 
     def _loop(self) -> None:
-        conn = db.connect(load_config(self.home).db_path)
-        try:
-            while not self._stop.is_set():
+        """One job per turn. Whatever goes wrong in a turn, the worker itself keeps running."""
+        conn: sqlite3.Connection | None = None
+        while not self._stop.is_set():
+            job: dict | None = None
+            try:
+                if conn is None:
+                    conn = db.connect(load_config(self.home).db_path)
                 job = self._claim(conn)
                 if job is None:
                     self._wake.wait(0.5)
                     self._wake.clear()
                     continue
                 self._run(conn, job)
-        finally:
+            except Exception as exc:   # noqa: BLE001 - the worker must survive any single job
+                self._fail_safely(job, exc)
+                try:
+                    if conn is not None:
+                        conn.close()
+                except sqlite3.Error:
+                    pass
+                conn = None            # start the next turn with a fresh connection
+                self._wake.wait(1.0)
+                self._wake.clear()
+        if conn is not None:
             conn.close()
+
+    def _fail_safely(self, job: dict | None, exc: Exception) -> None:
+        """Mark the job that was being handled as failed, using a fresh connection."""
+        if job is None:
+            return
+        try:
+            conn = db.connect(load_config(self.home).db_path)
+            try:
+                now = db.now_ts()
+                details = f"{exc.__class__.__name__}: {exc}"
+                conn.execute(
+                    "UPDATE jobs SET status='failed', control=NULL, error_message=?, "
+                    "error_details=?, updated_at=?, finished_at=? WHERE id=? AND status IN "
+                    "('queued', 'running')",
+                    ("This job stopped because of an unexpected problem. Your data is safe; "
+                     "you can press Resume to try again.", details, now, now, job["id"]))
+                conn.execute("INSERT INTO job_log (job_id, ts, line) VALUES (?, ?, ?)",
+                             (job["id"], now, f"Stopped: {details}"))
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception:   # noqa: BLE001 - nothing more can be done; the next turn retries
+            pass
 
     def _claim(self, conn: sqlite3.Connection) -> dict | None:
         row = conn.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY id LIMIT 1"

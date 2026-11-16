@@ -22,6 +22,14 @@ const STEP: Record<string, string> = {
   export: "Writing export files", done: "Finished",
 };
 
+/** "Waiting for Download of r/askreddit to finish (position 2 in the queue)". */
+export function waitingText(job: Job): string {
+  const ahead = job.queue?.waiting_for;
+  if (!ahead) return "Waiting to start";
+  const what = `${KIND[ahead.kind] ?? "job"} of r/${ahead.subreddit}`;
+  return `Waiting for ${what} to finish (position ${job.queue?.position ?? 1} in the queue)`;
+}
+
 export function StatusBadge({ status }: { status: JobStatus }) {
   return <Badge tone={STATUS[status].tone}>{STATUS[status].label}</Badge>;
 }
@@ -167,7 +175,7 @@ function JobPanel({ job, log, onChanged }: { job: Job; log: LogLine[]; onChanged
   const percent = Math.max(0, Math.min(100, p.percent ?? (job.status === "done" ? 100 : 0)));
   const stopping = job.status === "running" && job.control !== null;
   const step = job.status === "done" ? "Finished"
-    : job.status === "queued" ? "Waiting to start"
+    : job.status === "queued" ? waitingText(job)
     : stopping ? (job.control === "cancel" ? "Cancelling after the current page" : "Pausing after the current page")
     : STEP[p.step === "fetch" ? (p.phase ?? "posts") : (p.step ?? "")] ?? "Preparing";
 

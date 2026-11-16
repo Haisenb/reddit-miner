@@ -168,6 +168,30 @@ def test_closing_the_browser_does_not_stop_a_job(browser, app_url, server, home)
     assert conn.execute("SELECT COUNT(*) FROM comments").fetchone()[0] == 138
 
 
+def test_waiting_job_shows_what_it_waits_for_and_its_queue_position(page, server, home):
+    from reddit_miner.config import load_config
+    from conftest import make_post
+    cfg = load_config(home)
+    conn = db.connect(cfg.db_path)
+    db.upsert_posts(conn, [make_post("a1", subreddit="Alpha")], cfg, comments_fetched_at=1)
+    conn.commit()
+    server.gate, server.gate_after = threading.Event(), 4
+    fill_new_project(page)
+    page.get_by_role("button", name="Start").click()
+    expect(page.get_by_test_id("job-status")).to_have_text("Running")
+    base = page.url.split("#")[0]
+    reply = page.request.post(f"{base}api/jobs", data={"kind": "build", "subreddit": "alpha"})
+    assert reply.ok
+    page.evaluate("() => window.localStorage.setItem('rm-project', 'alpha')")
+    page.reload()
+    expect(page.get_by_role("heading", name="Run: r/alpha")).to_be_visible()
+    expect(page.get_by_test_id("job-status")).to_have_text("Waiting")
+    expect(page.get_by_test_id("job-step")).to_have_text(
+        "Waiting for Download of r/bookkeeping to finish (position 1 in the queue)")
+    server.gate.set()
+    expect(page.get_by_test_id("job-status")).to_have_text("Finished")
+
+
 def test_date_presets_convert_to_the_right_range_and_request(page):
     page.clock.set_fixed_time(FROZEN_NOW)
     page.reload()
