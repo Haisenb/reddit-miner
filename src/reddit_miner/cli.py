@@ -1,0 +1,170 @@
+"""Command line interface: fetch, ingest-dump, build, export, stats."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Optional
+
+import typer
+
+from . import db
+from .api import ApiError, ArcticShiftClient
+from .build import build as run_build
+from .config import load_config, parse_subreddit
+from .dump import ingest_dump as run_ingest
+from .export import run_export
+from .fetch import FetchStopped, run_fetch
+from .stats import compute_stats, format_stats
+
+app = typer.Typer(add_completion=False, no_args_is_help=True,
+                  help="Turn a subreddit's history into LLM-ready research files.")
+
+
+def _fail(message: str) -> typer.Exit:
+    typer.echo(f"Error: {message}", err=True)
+    return typer.Exit(code=1)
+
+
+def _sub(value: str) -> str:
+    try:
+        return parse_subreddit(value)
+    except ValueError as exc:
+        raise _fail(str(exc)) from None
+
+
+@app.command()
+def fetch(
+    subreddit: str = typer.Argument(..., help="Subreddit, e.g. r/Bookkeeping"),
+    days: Optional[int] = typer.Option(None, "--days", help="The last N full days up to now (UTC)."),
+    since: Optional[str] = typer.Option(None, "--since", help="Start date YYYY-MM-DD (UTC)."),
+    until: Optional[str] = typer.Option(None, "--until",
+                                        help="End date YYYY-MM-DD, inclusive (default: now)."),
+    min_post_score: Optional[int] = typer.Option(
+        None, "--min-post-score", help="Only fetch comments for posts with at least this score."),
+    max_posts: int = typer.Option(
+        2000, "--max-posts", help="With --comments top-posts: how many top posts get comments."),
+    comments: str = typer.Option(
+        "top-posts", "--comments",
+        help="top-posts: comments for the top posts only. all: every comment in the window."),
+    yes: bool = typer.Option(False, "--yes", help="Go ahead even if the estimate is over 2 hours."),
+    keep_mod_removed: bool = typer.Option(
+        False, "--keep-mod-removed",
+        help="Keep the text of posts removed by moderators when the archive still has it. "
+             "It is only used for threads that still have surviving comments."),
+) -> None:
+    """Download posts and comments from the Arctic Shift archive (resumable)."""
+    sub = _sub(subreddit)
+    if (days is None) == (since is None):
+        raise _fail("give either --days N or --since YYYY-MM-DD (not both)")
+    if until and since is None:
+        raise _fail("--until can only be used together with --since")
+    if comments not in ("all", "top-posts"):
+        raise _fail("--comments must be 'all' or 'top-posts'")
+    if max_posts < 1:
+        raise _fail("--max-posts must be at least 1")
+    cfg = load_config()
+    conn = db.connect(cfg.db_path)
+    client = ArcticShiftClient(cfg)
+    try:
+        run_fetch(conn, cfg, client, sub, days=days, since=since, until=until,
+                  min_post_score=min_post_score, max_posts=max_posts, comments_mode=comments,
+                  yes=yes, echo=typer.echo, keep_mod_removed=keep_mod_removed)
+    except FetchStopped as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=2) from None
+    except ValueError as exc:
+        raise _fail(str(exc)) from None
+    except ApiError as exc:
+        conn.rollback()
+        raise _fail(f"{exc}\nProgress is saved. Run the same command again to resume.") from None
+    except KeyboardInterrupt:
+        conn.rollback()
+        raise _fail("Interrupted. Progress is saved; run the same command again to resume.") \
+            from None
+    finally:
+        client.close()
+        conn.close()
+    typer.echo(f"\nDone. Next: reddit-miner build r/{sub}")
+
+
+@app.command("ingest-dump")
+def ingest_dump(
+    path: Path = typer.Argument(..., help="A .zst dump file or a folder containing them."),
+    subreddit: str = typer.Option(..., "--subreddit", help="Subreddit to keep, e.g. Bookkeeping"),
+) -> None:
+    """Load posts and comments from Arctic Shift / Watchful1 .zst dumps (offline, streaming)."""
+    sub = _sub(subreddit)
+    if not path.exists():
+        raise _fail(f"{path} does not exist")
+    cfg = load_config()
+    conn = db.connect(cfg.db_path)
+    try:
+        totals = run_ingest(conn, cfg, path, sub, typer.echo)
+    except FileNotFoundError as exc:
+        raise _fail(str(exc)) from None
+    finally:
+        conn.close()
+    typer.echo(f"Ingested {totals['posts']:,} posts and {totals['comments']:,} comments for "
+               f"r/{sub} (scanned {totals['lines']:,} lines).")
+
+
+@app.command()
+def build(
+    subreddit: str = typer.Argument(..., help="Subreddit, e.g. r/Bookkeeping"),
+    lang: str = typer.Option("en", "--lang", help="Signals language: en (signals.yaml) or nl."),
+) -> None:
+    """Clean, rebuild comment trees and score threads."""
+    sub = _sub(subreddit)
+    cfg = load_config()
+    conn = db.connect(cfg.db_path)
+    try:
+        run_build(conn, cfg, sub, lang.lower(), typer.echo)
+    except ValueError as exc:
+        raise _fail(str(exc)) from None
+    finally:
+        conn.close()
+
+
+@app.command()
+def export(
+    subreddit: str = typer.Argument(..., help="Subreddit, e.g. r/Bookkeeping"),
+    min_score: float = typer.Option(0.0, "--min-score", help="Only threads with at least this "
+                                                             "pain score."),
+    top: int = typer.Option(100, "--top", help="How many top threads go into threads_md/ and "
+                                               "chunks/."),
+) -> None:
+    """Write all export formats to exports/<sub>/."""
+    sub = _sub(subreddit)
+    cfg = load_config()
+    conn = db.connect(cfg.db_path)
+    try:
+        if not conn.execute("SELECT 1 FROM threads WHERE subreddit=? LIMIT 1", (sub,)).fetchone():
+            raise _fail(f"no threads for r/{sub} yet. Run: reddit-miner build r/{sub}")
+        run_export(conn, cfg, sub, min_score, max(top, 1), typer.echo)
+    finally:
+        conn.close()
+
+
+@app.command()
+def stats(subreddit: str = typer.Argument(..., help="Subreddit, e.g. r/Bookkeeping")) -> None:
+    """Show counts, date coverage, % removed/deleted and top signal phrases."""
+    sub = _sub(subreddit)
+    cfg = load_config()
+    conn = db.connect(cfg.db_path)
+    try:
+        for line in format_stats(compute_stats(conn, sub)):
+            typer.echo(line)
+    finally:
+        conn.close()
+
+
+def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")   # Windows consoles
+    app()
+
+
+if __name__ == "__main__":
+    main()

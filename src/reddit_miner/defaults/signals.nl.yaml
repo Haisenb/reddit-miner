@@ -1,0 +1,143 @@
+# Pijnsignalen (Nederlands), gebruikt met `build --lang nl`. Vrij aan te passen: een zin per
+# regel, hoofdletterongevoelig en op hele woorden. Dit is alleen een voorfilter.
+
+complaint:
+  - zo moe van
+  - helemaal klaar met
+  - ik baal van
+  - frustrerend
+  - gefrustreerd
+  - zonde van mijn tijd
+  - tijdverspilling
+  - weggegooid geld
+  - nachtmerrie
+  - word er gek van
+  - irritant
+  - ik haat
+  - werkt niet
+  - werkt nooit
+  - kapot
+  - oplichterij
+  - afzetterij
+  - veel te duur
+  - waardeloos
+  - verschrikkelijk
+  - slechtste
+  - worstel met
+  - onmogelijk om
+  - geen reactie
+  - opgegeven
+
+wish:
+  - was er maar
+  - ik wou dat
+  - bestaat er een
+  - is er een tool
+  - is er een app
+  - is er een manier
+  - alternatief voor
+  - alternatieven voor
+  - op zoek naar een
+  - iemand een aanrader
+  - kan iemand iets aanraden
+  - weet iemand een
+  - wat gebruiken jullie
+  - hoe gaan jullie om met
+  - waarom bestaat er geen
+  - zou fijn zijn als
+  - hulp nodig met
+
+workaround:
+  - ik gebruik een spreadsheet
+  - spreadsheet
+  - excelbestand
+  - handmatig
+  - met de hand
+  - kopiëren en plakken
+  - knippen en plakken
+  - omweg
+  - noodoplossing
+  - mijn oplossing
+  - wat ik doe is
+  - uiteindelijk heb ik
+  - zelf gebouwd
+  - zelf gemaakt
+  - houtje-touwtje
+  - pen en papier
+  - uren per week
+  - kost me uren
+
+willingness_to_pay:
+  - ik zou betalen
+  - zou ik voor betalen
+  - graag voor betalen
+  - bereid om te betalen
+  - het geld waard
+  - elke cent waard
+  - neem mijn geld
+  - betaald voor
+  - ik betaal
+  - abonnement
+  - per maand
+  - budget voor
+  - hoeveel kost
+  - wat kost
+  - te duur
+  - kan ik niet betalen
+
+emotional_trigger:
+  - geeft me het gevoel
+  - ik schaam me
+  - gênant
+  - overweldigd
+  - ik geef het op
+  - bang voor
+  - bang dat
+  - angstig
+  - gestrest
+  - stressvol
+  - opgebrand
+  - burn-out
+  - burnout
+  - snap niet waarom
+  - ben ik de enige
+  - ligt het aan mij
+  - lig er wakker van
+  - wanhopig
+  - ten einde raad
+  - ik weet niet meer wat ik moet doen
+
+switching_intent:
+  - abonnement opgezegd
+  - ga opzeggen
+  - opgezegd
+  - overgestapt van
+  - overgestapt naar
+  - overstappen van
+  - overstappen naar
+  - stap over naar
+  - weg bij
+  - vroeger was het
+  - achteruit gegaan
+  - bergafwaarts
+  - op zoek naar een vervanger
+  - niet meer waard
+  - nooit meer
+
+noise_filter:
+  - "[vacature]"
+  - "[hiring]"
+  - mijn nieuwe app
+  - mijn nieuwe tool
+  - ik heb een app gemaakt
+  - ik heb een tool gebouwd
+  - bekijk mijn
+  - bekijk onze
+  - affiliate
+  - winactie
+  - kortingscode
+  - gebruik mijn code
+  - link in bio
+  - stuur me een dm
+  - meld je aan via
+  - we zijn net gelanceerd

@@ -1,0 +1,175 @@
+# Pain-signal phrases (English). Edit freely: one phrase per line, matched case-insensitively
+# on whole words. Phrase matching is only a cheap pre-filter; the LLM does the real analysis.
+
+complaint:
+  - so tired of
+  - sick of
+  - fed up with
+  - frustrating
+  - frustrated
+  - waste of time
+  - waste of money
+  - nightmare
+  - drives me crazy
+  - driving me crazy
+  - annoying
+  - hate that
+  - i hate
+  - doesn't work
+  - never works
+  - keeps breaking
+  - broken
+  - rip off
+  - ripped off
+  - overpriced
+  - terrible
+  - horrible
+  - worst
+  - pain in the
+  - struggling with
+  - impossible to
+  - no response
+  - gave up
+
+wish:
+  - wish there was
+  - wish there were
+  - i wish
+  - is there a tool
+  - is there an app
+  - is there a way
+  - is there a service
+  - is there anything
+  - alternative to
+  - alternatives to
+  - looking for a
+  - any recommendations
+  - can anyone recommend
+  - does anyone know of
+  - what do you use
+  - what do you all use
+  - how do you deal with
+  - how do you handle
+  - why is there no
+  - if only
+  - would be nice if
+  - need help with
+
+workaround:
+  - i use a spreadsheet
+  - spreadsheet
+  - manually
+  - by hand
+  - copy paste
+  - copy and paste
+  - workaround
+  - work around
+  - my solution
+  - what i do is
+  - i ended up
+  - i just use
+  - i built my own
+  - made my own
+  - duct tape
+  - hack together
+  - sticky notes
+  - pen and paper
+  - hours every week
+  - takes me hours
+
+willingness_to_pay:
+  - i'd pay
+  - i would pay
+  - would gladly pay
+  - happy to pay
+  - willing to pay
+  - worth paying
+  - worth the money
+  - worth every penny
+  - take my money
+  - shut up and take
+  - paid for
+  - i pay
+  - paying for
+  - subscription
+  - per month
+  - a month for
+  - budget for
+  - how much does
+  - how much should i
+  - too expensive
+  - can't afford
+
+emotional_trigger:
+  - makes me feel
+  - embarrassed to
+  - embarrassing
+  - ashamed
+  - overwhelmed by
+  - overwhelmed
+  - giving up on
+  - anxious about
+  - anxiety
+  - stressed
+  - stressful
+  - burnt out
+  - burned out
+  - burnout
+  - can't figure out why
+  - am i the only one
+  - is it just me
+  - i feel like a failure
+  - losing sleep
+  - scared that
+  - afraid of
+  - terrified
+  - desperate
+  - at my wits end
+  - i don't know what to do
+  - imposter
+
+switching_intent:
+  - canceling my
+  - cancelling my
+  - cancelled my
+  - canceled my
+  - switched from
+  - switching from
+  - switched to
+  - switching to
+  - moving away from
+  - moved away from
+  - used to love
+  - went downhill
+  - gone downhill
+  - looking to replace
+  - looking for a replacement
+  - no longer worth
+  - migrate from
+  - migrating from
+  - ditched
+  - never again
+
+noise_filter:
+  - "[hiring]"
+  - "[for hire]"
+  - my new app
+  - my new tool
+  - i built a tool
+  - i built an app
+  - i made an app
+  - i made a tool
+  - i created an app
+  - check out my
+  - check out our
+  - affiliate
+  - giveaway
+  - promo code
+  - discount code
+  - use my code
+  - referral link
+  - link in bio
+  - dm me for
+  - sign up here
+  - join our
+  - we just launched

@@ -1,0 +1,16 @@
+# local environment and data (config.yaml holds the author-hash salt)
+.venv/
+/config.yaml
+/reddit_miner.db
+/reddit_miner.db-*
+/exports/
+/signals.yaml
+/signals.nl.yaml
+
+# build and tool leftovers
+__pycache__/
+*.egg-info/
+.pytest_cache/
+node_modules/
+test-results/
+.fuse_hidden*
