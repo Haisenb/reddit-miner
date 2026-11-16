@@ -11,6 +11,9 @@ import { Badge, Button, Card, cx, EmptyState, ErrorBox, inputClass, Loading, Pag
 const PAGE_SIZE = 50;
 type SortKey = "score" | "upvotes" | "comments" | "created" | "title";
 
+// with the reader open the table is narrow, so it keeps only the essential columns
+const HIDDEN_WHEN_READING: SortKey[] = ["upvotes", "created"];
+
 const COLUMNS: { key: SortKey; label: string; numeric: boolean }[] = [
   { key: "title", label: "Thread", numeric: false },
   { key: "score", label: "Pain score", numeric: true },
@@ -185,9 +188,9 @@ export function ThreadsScreen() {
                   <thead>
                     <tr className="border-b border-line text-left text-[12px] uppercase tracking-wide text-faint">
                       <th scope="col" className="w-10 px-3 py-2.5 font-medium"><span className="sr-only">In research pack</span></th>
-                      {COLUMNS.map((c) => (
-                        <th key={c.key} scope="col" aria-sort={sort === c.key ? (order === "asc" ? "ascending" : "descending") : "none"} className={cx("px-3 py-2.5 font-medium", c.numeric && "text-right")}>
-                          <button type="button" className="inline-flex items-center gap-1 uppercase tracking-wide hover:text-ink" onClick={() => sortBy(c.key)}>
+                      {COLUMNS.filter((c) => openId === null || !HIDDEN_WHEN_READING.includes(c.key)).map((c) => (
+                        <th key={c.key} scope="col" aria-sort={sort === c.key ? (order === "asc" ? "ascending" : "descending") : "none"} className={cx("whitespace-nowrap px-3 py-2.5 font-medium", c.numeric && "text-right")}>
+                          <button type="button" className="inline-flex items-center gap-1 whitespace-nowrap uppercase tracking-wide hover:text-ink" onClick={() => sortBy(c.key)}>
                             {c.label}
                             {sort === c.key ? (order === "asc" ? <ArrowUp size={13} aria-hidden="true" /> : <ArrowDown size={13} aria-hidden="true" />) : <ArrowUpDown size={13} className="opacity-40" aria-hidden="true" />}
                           </button>
@@ -243,9 +246,9 @@ function Row({ thread, open, inPack, compact, onOpen, onPack }: {
         </div>
       </td>
       <td className="px-3 py-3 text-right align-top font-semibold tabular-nums text-ink">{thread.score.toFixed(1)}</td>
-      <td className="px-3 py-3 text-right align-top tabular-nums text-muted">{num(thread.upvotes)}</td>
+      {compact ? null : <td className="px-3 py-3 text-right align-top tabular-nums text-muted">{num(thread.upvotes)}</td>}
       <td className="px-3 py-3 text-right align-top tabular-nums text-muted">{num(thread.num_comments)}</td>
-      <td className="whitespace-nowrap px-3 py-3 align-top text-muted">{day(thread.created_utc)}</td>
+      {compact ? null : <td className="whitespace-nowrap px-3 py-3 align-top text-muted">{day(thread.created_utc)}</td>}
     </tr>
   );
 }
@@ -268,7 +271,7 @@ function Reader({ id, query, inPack, onPack, onClose }: {
   }, [onClose]);
 
   return (
-    <aside aria-label="Thread reader" className="sticky top-6 flex max-h-[calc(100vh-3rem)] w-[min(46%,560px)] shrink-0 flex-col rounded-lg border border-line bg-surface" data-testid="reader">
+    <aside aria-label="Thread reader" className="sticky top-6 flex max-h-[calc(100vh-3rem)] w-[min(50%,600px)] shrink-0 flex-col rounded-lg border border-line bg-surface" data-testid="reader">
       <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3">
         <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-ink">
           <input type="checkbox" className="size-4 accent-[var(--accent)]" checked={inPack} onChange={(e) => onPack(e.target.checked)} />

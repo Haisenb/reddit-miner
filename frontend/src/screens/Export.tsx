@@ -172,15 +172,15 @@ export function ExportScreen() {
               {data.formats.map((f) => {
                 const meta = FORMATS[f.format] ?? { title: f.path, what: "" };
                 return (
-                  <li key={f.format} className="flex flex-wrap items-center gap-x-6 gap-y-2 py-4 first:pt-0 last:pb-0" data-format={f.format}>
-                    <div className="min-w-60 flex-1">
+                  <li key={f.format} className="grid grid-cols-[minmax(0,1fr)_190px_96px] items-center gap-x-6 py-4 first:pt-0 last:pb-0" data-format={f.format}>
+                    <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="font-mono text-[13px] font-semibold text-ink">{meta.title}</span>
                         {f.exists ? <Badge tone="accent">Exported</Badge> : <Badge>Not exported yet</Badge>}
                       </div>
                       <p className="mt-0.5 text-[13px] text-muted">{meta.what}</p>
                     </div>
-                    <div className="w-52 text-[13px] text-muted">
+                    <div className="text-[13px] text-muted">
                       {f.exists ? (
                         <>
                           <div>{f.files > 1 ? `${num(f.files)} files, ` : ""}{bytes(f.bytes)}</div>
@@ -188,8 +188,8 @@ export function ExportScreen() {
                         </>
                       ) : null}
                     </div>
-                    <Button size="sm" busy={running === meta.title} disabled={running !== null || !optionsValid} onClick={() => void runExport([f.format], meta.title)}>
-                      Export {meta.title}
+                    <Button size="sm" className="w-full" aria-label={`Export ${meta.title}`} busy={running === meta.title} disabled={running !== null || !optionsValid} onClick={() => void runExport([f.format], meta.title)}>
+                      Export
                     </Button>
                   </li>
                 );

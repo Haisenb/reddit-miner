@@ -358,13 +358,16 @@ function SummaryCard({ stats, loading, error, onRetry }: { stats: Stats | null; 
                 {breakdown.map(([who, n]) => (
                   <li key={who} className="flex items-center gap-3">
                     <span className="w-14 text-right font-semibold tabular-nums">{num(n)}</span>
-                    <span className="h-2 rounded-sm bg-line-strong" style={{ width: `${Math.max(4, (160 * n) / Math.max(1, removed.count))}px` }} aria-hidden="true" />
+                    <span className="h-2 w-40 shrink-0 overflow-hidden rounded-sm bg-sunken" aria-hidden="true">
+                      <span className="block h-full rounded-sm bg-line-strong" style={{ width: `${Math.max(3, (100 * n) / Math.max(1, removed.count))}%` }} />
+                    </span>
                     <span className="text-muted">removed {removerLabel(who)}</span>
                   </li>
                 ))}
                 {removed.count > known ? (
                   <li className="flex items-center gap-3">
                     <span className="w-14 text-right font-semibold tabular-nums">{num(removed.count - known)}</span>
+                    <span className="w-40 shrink-0" aria-hidden="true" />
                     <span className="text-muted">removed, reason not recorded{known === 0 ? " (downloaded before reasons were stored)" : ""}</span>
                   </li>
                 ) : null}
