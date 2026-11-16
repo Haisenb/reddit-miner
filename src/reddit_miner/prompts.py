@@ -121,3 +121,12 @@ evidence" for that category instead of inventing one.
 
 def render_prompts(sub: str) -> str:
     return TEMPLATE.format(sub=sub, rules=_RULES)
+
+
+def prompt_lenses(sub: str) -> list[dict]:
+    """The five lenses of PROMPTS.md as [{id, title, prompt}], for copy-to-clipboard."""
+    import re
+    text = render_prompts(sub)
+    found = re.findall(r"^## Lens (\d): (.+?)\n+```\n(.*?)\n```", text, re.MULTILINE | re.DOTALL)
+    return [{"id": int(n), "title": title.strip(), "prompt": body.strip()}
+            for n, title, body in found]

@@ -159,6 +159,16 @@ def stats(subreddit: str = typer.Argument(..., help="Subreddit, e.g. r/Bookkeepi
         conn.close()
 
 
+@app.command()
+def ui(
+    port: Optional[int] = typer.Option(None, "--port", help="Local port (default 8765)."),
+    no_browser: bool = typer.Option(False, "--no-browser", help="Do not open the browser."),
+) -> None:
+    """Open the local web interface (served on 127.0.0.1 only)."""
+    from .server import serve
+    serve(port, open_browser=not no_browser)
+
+
 def main() -> None:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):

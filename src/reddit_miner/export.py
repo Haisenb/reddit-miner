@@ -170,69 +170,94 @@ def chunk_header(sub: str, index: int, total: int, chunk: dict, rank: dict[str, 
         "analysis. Threads are separated by `---`.\n\n---\n")
 
 
+FORMATS = ("threads_jsonl", "threads_md", "chunks", "pain_candidates", "prompts", "stats")
+
+
 def run_export(conn: sqlite3.Connection, cfg: Config, sub: str, min_score: float, top: int,
-               echo: Callable[[str], None]) -> dict:
+               echo: Callable[[str], None], formats: set[str] | None = None,
+               thread_ids: list[str] | None = None) -> dict:
+    """Write the export files. `formats` limits which ones (default: all six).
+
+    With `thread_ids` (a hand-picked research pack), threads_md/ and chunks/ contain exactly
+    those threads instead of the top N.
+    """
+    formats = set(FORMATS) if formats is None else set(formats)
+    unknown = formats - set(FORMATS)
+    if unknown:
+        raise ValueError(f"unknown export format: {', '.join(sorted(unknown))}")
     out = cfg.exports_dir / sub
-    (out / "threads_md").mkdir(parents=True, exist_ok=True)
-    (out / "chunks").mkdir(parents=True, exist_ok=True)
-    (out / "research_pack").mkdir(parents=True, exist_ok=True)
-    for stale in [*(out / "threads_md").glob("*.md"), *(out / "chunks").glob("chunk_*.md")]:
-        stale.unlink()   # files from an earlier export would otherwise mix with this one
+    for folder in ("threads_md", "chunks", "research_pack"):
+        (out / folder).mkdir(parents=True, exist_ok=True)
 
     threads = load_threads(conn, sub, min_score)
-    top_threads = threads[:top]
+    if thread_ids is not None:
+        wanted = set(thread_ids)
+        top_threads = [t for t in load_threads(conn, sub, -1e18) if t["id"] in wanted]
+        top_label = f"{len(top_threads)} picked for the research pack"
+    else:
+        top_threads = threads[:top]
+        top_label = f"top {top}"
+    result: dict = {"dir": out, "threads": len(threads), "top": len(top_threads),
+                    "formats": sorted(formats)}
+    echo(f"Exporting r/{sub} to {out}")
 
-    # 1. threads.jsonl
-    with open(out / "threads.jsonl", "w", encoding="utf-8", newline="\n") as fh:
-        for t in threads:
-            fh.write(json.dumps(t, ensure_ascii=False) + "\n")
+    if "threads_jsonl" in formats:
+        with open(out / "threads.jsonl", "w", encoding="utf-8", newline="\n") as fh:
+            for t in threads:
+                fh.write(json.dumps(t, ensure_ascii=False) + "\n")
+        echo(f"  threads.jsonl: {len(threads):,} threads (score >= {min_score:g})")
 
-    # 2. threads_md/<id>.md
-    for t in top_threads:
-        (out / "threads_md" / f"{t['id']}.md").write_text(thread_markdown(t, sub),
-                                                         encoding="utf-8", newline="\n")
+    if "threads_md" in formats:
+        for stale in (out / "threads_md").glob("*.md"):
+            stale.unlink()   # files from an earlier export would otherwise mix with this one
+        for t in top_threads:
+            (out / "threads_md" / f"{t['id']}.md").write_text(thread_markdown(t, sub),
+                                                             encoding="utf-8", newline="\n")
+        echo(f"  threads_md/: {len(top_threads):,} files ({top_label})")
 
-    # 3. chunks/chunk_NNN.md
-    chunks = pack_chunks(top_threads, sub, cfg.chunk_tokens)
-    rank = {t["id"]: i for i, t in enumerate(top_threads, 1)}
-    chunk_sizes = []
-    for i, chunk in enumerate(chunks, 1):
-        header = chunk_header(sub, i, len(chunks), chunk, rank, len(top_threads),
-                              est_tokens(chunk["body"]) + 150)
-        text = header + chunk["body"]
-        chunk_sizes.append(est_tokens(text))
-        (out / "chunks" / f"chunk_{i:03d}.md").write_text(text, encoding="utf-8", newline="\n")
+    if "chunks" in formats:
+        for stale in (out / "chunks").glob("chunk_*.md"):
+            stale.unlink()
+        chunks = pack_chunks(top_threads, sub, cfg.chunk_tokens)
+        rank = {t["id"]: i for i, t in enumerate(top_threads, 1)}
+        chunk_sizes = []
+        for i, chunk in enumerate(chunks, 1):
+            header = chunk_header(sub, i, len(chunks), chunk, rank, len(top_threads),
+                                  est_tokens(chunk["body"]) + 150)
+            text = header + chunk["body"]
+            chunk_sizes.append(est_tokens(text))
+            (out / "chunks" / f"chunk_{i:03d}.md").write_text(text, encoding="utf-8",
+                                                              newline="\n")
+        result.update(chunks=len(chunks), chunk_tokens=chunk_sizes)
+        echo(f"  chunks/: {len(chunks)} file(s), largest about {max(chunk_sizes, default=0):,} "
+             f"tokens (limit {cfg.chunk_tokens:,})")
 
-    # 4. pain_candidates.csv
-    candidates = [t for t in threads if any(c in t["matched_signals"] for c in PAIN_CATEGORIES)]
-    with open(out / "pain_candidates.csv", "w", encoding="utf-8-sig", newline="") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(["id", "url", "title", "score", "matched_signals", "comment_count",
-                         "snippet"])
-        for t in candidates:
-            texts = [f"{t['title']}. {t['body']}"] + [c["text"] for c in t["comments"]]
-            writer.writerow([t["id"], t["url"], t["title"], f"{t['score']:g}",
-                             signals_text(t["matched_signals"]), t["num_comments"],
-                             _snippet(t, texts)])
+    if "pain_candidates" in formats:
+        candidates = [t for t in threads
+                      if any(c in t["matched_signals"] for c in PAIN_CATEGORIES)]
+        with open(out / "pain_candidates.csv", "w", encoding="utf-8-sig", newline="") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(["id", "url", "title", "score", "matched_signals", "comment_count",
+                             "snippet"])
+            for t in candidates:
+                texts = [f"{t['title']}. {t['body']}"] + [c["text"] for c in t["comments"]]
+                writer.writerow([t["id"], t["url"], t["title"], f"{t['score']:g}",
+                                 signals_text(t["matched_signals"]), t["num_comments"],
+                                 _snippet(t, texts)])
+        result["candidates"] = len(candidates)
+        echo(f"  pain_candidates.csv: {len(candidates):,} rows")
 
-    # 5. research_pack/PROMPTS.md
-    (out / "research_pack" / "PROMPTS.md").write_text(render_prompts(sub), encoding="utf-8",
-                                                      newline="\n")
+    if "prompts" in formats:
+        (out / "research_pack" / "PROMPTS.md").write_text(render_prompts(sub), encoding="utf-8",
+                                                          newline="\n")
+        echo("  research_pack/PROMPTS.md")
 
-    # 6. stats.json
-    stats = compute_stats(conn, sub)
-    (out / "stats.json").write_text(json.dumps(stats, indent=2, ensure_ascii=False),
-                                    encoding="utf-8", newline="\n")
-
-    echo(f"Exported r/{sub} to {out}")
-    echo(f"  threads.jsonl: {len(threads):,} threads (score >= {min_score:g})")
-    echo(f"  threads_md/: {len(top_threads):,} files (top {top})")
-    echo(f"  chunks/: {len(chunks)} file(s), largest about {max(chunk_sizes, default=0):,} "
-         f"tokens (limit {cfg.chunk_tokens:,})")
-    echo(f"  pain_candidates.csv: {len(candidates):,} rows")
-    echo("  research_pack/PROMPTS.md, stats.json")
-    return {"dir": out, "threads": len(threads), "top": len(top_threads),
-            "chunks": len(chunks), "chunk_tokens": chunk_sizes, "candidates": len(candidates)}
+    if "stats" in formats:
+        stats = compute_stats(conn, sub)
+        (out / "stats.json").write_text(json.dumps(stats, indent=2, ensure_ascii=False),
+                                        encoding="utf-8", newline="\n")
+        echo("  stats.json")
+    return result
 
 
 def _snippet(t: dict, texts: list[str], width: int = 200) -> str:

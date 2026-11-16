@@ -1,0 +1,585 @@
+"""Local web UI backend: a thin FastAPI layer over the engine. Binds to 127.0.0.1 only."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import sqlite3
+import subprocess
+import sys
+from contextlib import asynccontextmanager, contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator, Optional
+from urllib.parse import urlsplit
+
+import yaml
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import __version__, db, jobs, query
+from .api import ApiError, ArcticShiftClient
+from .config import (home_dir, load_config, parse_subreddit, regenerate_salt, set_data_folder,
+                     update_config)
+from .export import FORMATS, est_tokens
+from .fetch import MAX_UNATTENDED_SEC, coverage, dates_to_window, days_to_window, estimate
+from .prompts import prompt_lenses
+from .signals import CATEGORIES, Signals, signals_path
+from .stats import compute_stats
+
+HOST = "127.0.0.1"          # never anything else: this app is local-only
+DEFAULT_PORT = 8765
+WEB_DIR = Path(__file__).parent / "web"
+LOCAL_HOSTS = {"127.0.0.1", "localhost"}
+EXPORT_FILES = {"threads_jsonl": "threads.jsonl", "threads_md": "threads_md", "chunks": "chunks",
+                "pain_candidates": "pain_candidates.csv", "prompts": "research_pack/PROMPTS.md",
+                "stats": "stats.json"}
+LANGUAGES = ("en", "nl")
+
+
+class UserError(Exception):
+    """An error with a plain-language message for the UI, plus optional technical details."""
+
+    def __init__(self, message: str, details: str | None = None, status: int = 400):
+        super().__init__(message)
+        self.message, self.details, self.status = message, details, status
+
+
+class FetchRequest(BaseModel):
+    subreddit: str
+    days: Optional[int] = Field(None, ge=1, le=3650)
+    since: Optional[str] = None
+    until: Optional[str] = None
+    comments_mode: str = "top-posts"
+    min_post_score: Optional[int] = None
+    max_posts: int = Field(2000, ge=1, le=1_000_000)
+    keep_mod_removed: bool = False
+    yes: bool = False
+
+
+class JobRequest(FetchRequest):
+    kind: str = "fetch"
+    formats: Optional[list[str]] = None
+    min_score: float = 0
+    top: int = Field(100, ge=1, le=100_000)
+    use_pack: bool = False
+
+
+class PackChange(BaseModel):
+    add: list[str] = []
+    remove: list[str] = []
+
+
+class SignalsBody(BaseModel):
+    lists: dict[str, list[str]]
+
+
+class SignalsTest(BaseModel):
+    lists: dict[str, list[str]]
+    text: str
+
+
+class SettingsBody(BaseModel):
+    rate_limit_per_sec: Optional[float] = Field(None, gt=0, le=20)
+    language: Optional[str] = None
+    data_folder: Optional[str] = None
+
+
+def create_app(home: Path | None = None, start_worker: bool = True) -> FastAPI:
+    home = Path(home) if home else home_dir()
+    worker = jobs.Worker(home)
+
+    @contextmanager
+    def database() -> Iterator[sqlite3.Connection]:
+        conn = db.connect(load_config(home).db_path, check_same_thread=False)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        with database() as conn:
+            jobs.recover_interrupted(conn)   # unfinished jobs from last time show as paused
+        if start_worker:
+            worker.start()
+        yield
+        worker.stop()
+
+    app = FastAPI(title="reddit-miner", version=__version__, lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.worker = worker
+    app.state.home = home
+
+    # ---- errors: always {message, details}, never a stack trace -----------------------------
+
+    def error(status: int, message: str, details: str | None = None) -> JSONResponse:
+        return JSONResponse({"message": message, "details": details}, status_code=status)
+
+    @app.exception_handler(UserError)
+    async def on_user_error(request: Request, exc: UserError):
+        return error(exc.status, exc.message, exc.details)
+
+    @app.exception_handler(RequestValidationError)
+    async def on_invalid(request: Request, exc: RequestValidationError):
+        details = "; ".join(f"{'.'.join(str(p) for p in e['loc'][1:])}: {e['msg']}"
+                            for e in exc.errors())
+        return error(422, "Some of the values entered are not valid.", details)
+
+    @app.exception_handler(Exception)
+    async def on_crash(request: Request, exc: Exception):
+        return error(500, "Something went wrong inside reddit-miner. Your data is safe.",
+                     f"{exc.__class__.__name__}: {exc}")
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):
+        """Refuse requests that did not come from this machine's own UI."""
+        host = (request.headers.get("host") or "").rsplit(":", 1)[0]
+        origin = request.headers.get("origin")
+        if host not in LOCAL_HOSTS | {"testserver"} or (
+                origin and urlsplit(origin).hostname not in LOCAL_HOSTS | {"testserver"}):
+            return error(403, "reddit-miner only accepts requests from this computer.")
+        return await call_next(request)
+
+    def sub_of(value: str) -> str:
+        try:
+            return parse_subreddit(value)
+        except ValueError:
+            raise UserError("That is not a valid subreddit name. Use letters, numbers and "
+                            "underscores, for example r/Bookkeeping.", value) from None
+
+    def window_of(body: FetchRequest) -> tuple[int, int]:
+        if (body.days is None) == (body.since is None):
+            raise UserError("Choose a date range: either a number of days or a start date.")
+        try:
+            if body.days is not None:
+                return days_to_window(body.days, db.now_ts())
+            return dates_to_window(body.since, body.until, db.now_ts())
+        except ValueError as exc:
+            raise UserError("That date range is not valid. The start must be before the end "
+                            "and not in the future.", str(exc)) from None
+
+    def job_view(job: dict) -> dict:
+        return {k: job[k] for k in ("id", "kind", "subreddit", "params", "status", "control",
+                                    "progress", "error_message", "error_details", "created_at",
+                                    "started_at", "finished_at", "updated_at")}
+
+    # ---- general ---------------------------------------------------------------------------
+
+    @app.get("/api/health")
+    def health():
+        return {"app": "reddit-miner", "version": __version__, "data_folder": str(home)}
+
+    @app.get("/api/projects")
+    def projects():
+        with database() as conn:
+            items = query.list_projects(conn)
+            for item in items:
+                latest = jobs.list_jobs(conn, item["subreddit"], limit=1)
+                item["last_job"] = job_view(latest[0]) if latest else None
+            return {"projects": items}
+
+    @app.post("/api/estimate")
+    def estimate_run(body: FetchRequest):
+        sub = sub_of(body.subreddit)
+        if body.comments_mode not in ("all", "top-posts"):
+            raise UserError("Comment mode must be 'Top posts only' or 'All comments'.")
+        since, until = window_of(body)
+        cfg = load_config(home)
+        client = ArcticShiftClient(cfg)
+        try:
+            est = estimate(client, sub, since, until, body.comments_mode, body.max_posts,
+                           cfg.rate_limit_per_sec)
+        except ApiError as exc:
+            raise UserError("The Reddit archive (Arctic Shift) did not answer, so the size of "
+                            "this run could not be estimated. Try again in a minute.",
+                            str(exc), status=502) from None
+        finally:
+            client.close()
+        return {**est, "subreddit": sub, "since_utc": since, "until_utc": until,
+                "over_limit": est["seconds"] > MAX_UNATTENDED_SEC,
+                "limit_seconds": MAX_UNATTENDED_SEC}
+
+    # ---- jobs ------------------------------------------------------------------------------
+
+    @app.post("/api/jobs")
+    def start_job(body: JobRequest):
+        sub = sub_of(body.subreddit)
+        with database() as conn:
+            running = jobs.active_job(conn, sub)
+            if running:
+                raise UserError(f"r/{sub} already has a job in progress. Wait for it to finish, "
+                                "or pause or cancel it first.", f"job {running['id']}", 409)
+            if body.kind == "fetch":
+                if body.comments_mode not in ("all", "top-posts"):
+                    raise UserError("Comment mode must be 'Top posts only' or 'All comments'.")
+                window_of(body)
+                params = body.model_dump(include={"days", "since", "until", "comments_mode",
+                                                  "min_post_score", "max_posts",
+                                                  "keep_mod_removed", "yes"})
+            elif body.kind == "build":
+                if not conn.execute("SELECT 1 FROM posts WHERE subreddit=? LIMIT 1",
+                                    (sub,)).fetchone():
+                    raise UserError(f"There is no downloaded data for r/{sub} yet. "
+                                    "Start a run first.")
+                params = {}
+            elif body.kind == "export":
+                if not conn.execute("SELECT 1 FROM threads WHERE subreddit=? LIMIT 1",
+                                    (sub,)).fetchone():
+                    raise UserError(f"r/{sub} has no threads yet. Run a fetch first, then "
+                                    "export.")
+                unknown = set(body.formats or []) - set(FORMATS)
+                if unknown:
+                    raise UserError("Unknown export format.", ", ".join(sorted(unknown)))
+                if body.use_pack and not query.get_pack(conn, sub):
+                    raise UserError("The research pack is empty. Tick some threads on the "
+                                    "Threads screen first.")
+                params = body.model_dump(include={"formats", "min_score", "top", "use_pack"})
+            else:
+                raise UserError("Unknown kind of job.", body.kind)
+            job = jobs.create_job(conn, body.kind, sub, params)
+        worker.wake()
+        return job_view(job)
+
+    @app.get("/api/jobs")
+    def job_list(subreddit: str = ""):
+        with database() as conn:
+            found = jobs.list_jobs(conn, sub_of(subreddit) if subreddit else None)
+            return {"jobs": [job_view(j) for j in found]}
+
+    def load_job(conn: sqlite3.Connection, job_id: int) -> dict:
+        job = jobs.get_job(conn, job_id)
+        if job is None:
+            raise UserError("That job no longer exists.", f"job {job_id}", 404)
+        return job
+
+    @app.get("/api/jobs/{job_id}")
+    def job_detail(job_id: int, after: int = 0):
+        with database() as conn:
+            job = load_job(conn, job_id)
+            return {**job_view(job), "log": jobs.read_log(conn, job_id, after)}
+
+    @app.post("/api/jobs/{job_id}/{action}")
+    def job_action(job_id: int, action: str):
+        if action not in ("pause", "resume", "cancel"):
+            raise UserError("Unknown action.", action, 404)
+        with database() as conn:
+            load_job(conn, job_id)
+            if action == "resume":
+                job = jobs.resume_job(conn, job_id)
+            else:
+                job = jobs.request_stop(conn, job_id, action)
+        worker.wake()
+        return job_view(job)
+
+    @app.get("/api/jobs/{job_id}/events")
+    async def job_events(job_id: int, request: Request):
+        """Server-sent events: the job's state and new log lines, about twice a second."""
+        with database() as conn:
+            load_job(conn, job_id)
+
+        async def stream():
+            last_log, last_sent = 0, None
+            with database() as conn:
+                while True:
+                    job = jobs.get_job(conn, job_id)
+                    if job is None:
+                        break
+                    lines = jobs.read_log(conn, job_id, last_log)
+                    if lines:
+                        last_log = lines[-1]["id"]
+                    payload = json.dumps({**job_view(job), "log": lines})
+                    if payload != last_sent:
+                        last_sent = payload
+                        yield f"event: job\ndata: {payload}\n\n"
+                    else:
+                        yield ": keep-alive\n\n"
+                    if job["status"] not in ("queued", "running") or \
+                            await request.is_disconnected():
+                        break
+                    await asyncio.sleep(0.5)
+            yield "event: end\ndata: {}\n\n"
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    # ---- one project -----------------------------------------------------------------------
+
+    @app.get("/api/projects/{subreddit}/coverage")
+    def project_coverage(subreddit: str):
+        sub = sub_of(subreddit)
+        with database() as conn:
+            state = conn.execute("SELECT since_utc, until_utc FROM fetch_state WHERE subreddit=?",
+                                 (sub,)).fetchone()
+            span = conn.execute("SELECT MIN(created_utc), MAX(created_utc) FROM posts WHERE "
+                                "subreddit=?", (sub,)).fetchone()
+            if state:
+                since, until = state["since_utc"], state["until_utc"]
+            elif span[0] is not None:
+                since, until = span[0], span[1] + 1
+            else:
+                return {"available": False}
+            return {"available": True, **coverage(conn, sub, since, until)}
+
+    @app.get("/api/projects/{subreddit}/stats")
+    def project_stats(subreddit: str):
+        with database() as conn:
+            return compute_stats(conn, sub_of(subreddit))
+
+    @app.get("/api/projects/{subreddit}/threads")
+    def project_threads(subreddit: str, q: str = "", signal: str = "",
+                        min_score: Optional[float] = None, flair: str = "",
+                        date_from: str = "", date_to: str = "", pack_only: bool = False,
+                        sort: str = "score", order: str = "desc", limit: int = 50,
+                        offset: int = 0):
+        sub = sub_of(subreddit)
+
+        def day(text: str, add_days: int = 0) -> int | None:
+            if not text:
+                return None
+            try:
+                parsed = datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            except ValueError:
+                raise UserError("Dates must look like 2026-10-31.", text) from None
+            return int(parsed.timestamp()) + add_days * 86400
+
+        with database() as conn:
+            result = query.list_threads(
+                conn, sub, q=q, signal=signal, min_score=min_score, flair=flair,
+                date_from=day(date_from), date_to=day(date_to, 1), pack_only=pack_only,
+                sort=sort, order=order, limit=limit, offset=offset)
+            return {**result, "flairs": query.list_flairs(conn, sub),
+                    "pack": query.get_pack(conn, sub),
+                    "signal_types": [c for c in CATEGORIES if c != "noise_filter"]}
+
+    @app.get("/api/threads/{thread_id}")
+    def thread_detail(thread_id: str):
+        with database() as conn:
+            thread = query.get_thread(conn, thread_id)
+        if thread is None:
+            raise UserError("That thread is no longer in the database. It may have been "
+                            "rebuilt; reload the list.", thread_id, 404)
+        return thread
+
+    @app.get("/api/projects/{subreddit}/pack")
+    def pack_get(subreddit: str):
+        with database() as conn:
+            return {"thread_ids": query.get_pack(conn, sub_of(subreddit))}
+
+    @app.post("/api/projects/{subreddit}/pack")
+    def pack_change(subreddit: str, body: PackChange):
+        with database() as conn:
+            return {"thread_ids": query.set_pack(conn, sub_of(subreddit), body.add, body.remove)}
+
+    # ---- exports ---------------------------------------------------------------------------
+
+    def exports_dir(sub: str) -> Path:
+        return load_config(home).exports_dir / sub
+
+    @app.get("/api/projects/{subreddit}/exports")
+    def exports_info(subreddit: str):
+        sub = sub_of(subreddit)
+        out = exports_dir(sub)
+        formats = []
+        for name in FORMATS:
+            path = out / EXPORT_FILES[name]
+            files = sorted(path.glob("*.md")) if path.is_dir() else ([path] if path.is_file()
+                                                                     else [])
+            formats.append({
+                "format": name, "path": EXPORT_FILES[name], "exists": bool(files),
+                "files": len(files), "bytes": sum(f.stat().st_size for f in files),
+                "modified": max((int(f.stat().st_mtime) for f in files), default=None)})
+        chunks = [{"name": f.name, "tokens": est_tokens(f.read_text(encoding="utf-8"))}
+                  for f in sorted((out / "chunks").glob("chunk_*.md"))]
+        with database() as conn:
+            pack = query.get_pack(conn, sub)
+            threads = conn.execute("SELECT COUNT(*) FROM threads WHERE subreddit=?",
+                                   (sub,)).fetchone()[0]
+        return {"dir": str(out), "exists": out.is_dir(), "formats": formats, "chunks": chunks,
+                "prompts": prompt_lenses(sub), "pack_size": len(pack), "threads": threads,
+                "chunk_token_limit": load_config(home).chunk_tokens}
+
+    @app.get("/api/projects/{subreddit}/chunks/{name}")
+    def chunk_text(subreddit: str, name: str):
+        path = exports_dir(sub_of(subreddit)) / "chunks" / Path(name).name
+        if not (path.is_file() and path.name.startswith("chunk_") and path.suffix == ".md"):
+            raise UserError("That chunk file does not exist any more. Export the chunks again.",
+                            name, 404)
+        text = path.read_text(encoding="utf-8")
+        return {"name": path.name, "tokens": est_tokens(text), "text": text}
+
+    @app.post("/api/projects/{subreddit}/open-exports")
+    def open_exports(subreddit: str):
+        out = exports_dir(sub_of(subreddit))
+        out.mkdir(parents=True, exist_ok=True)
+        open_folder(out)
+        return {"opened": str(out)}
+
+    # ---- signals ---------------------------------------------------------------------------
+
+    def check_language(lang: str) -> str:
+        if lang not in LANGUAGES:
+            raise UserError("That language is not available. Choose English or Dutch.", lang)
+        return lang
+
+    def clean_lists(lists: dict[str, list[str]]) -> dict[str, list[str]]:
+        cleaned = {}
+        for category in CATEGORIES:
+            seen, phrases = set(), []
+            for phrase in lists.get(category) or []:
+                phrase = " ".join(str(phrase).split())
+                if phrase and phrase.lower() not in seen:
+                    seen.add(phrase.lower())
+                    phrases.append(phrase)
+            cleaned[category] = phrases
+        return cleaned
+
+    @app.get("/api/signals")
+    def signals_get(lang: str = ""):
+        cfg = load_config(home)
+        lang = check_language(lang or cfg.language)
+        return {"lang": lang, "build_language": cfg.language, "languages": list(LANGUAGES),
+                "categories": list(CATEGORIES), "lists": Signals.load(home, lang).lists,
+                "file": str(signals_path(home, lang))}
+
+    @app.put("/api/signals")
+    def signals_put(body: SignalsBody, lang: str = ""):
+        cfg = load_config(home)
+        lang = check_language(lang or cfg.language)
+        lists = clean_lists(body.lists)
+        path = signals_path(home, lang)
+        header = ("# Pain-signal phrases. One phrase per line, matched case-insensitively on "
+                  "whole words.\n# Saved from the reddit-miner Signals screen.\n\n")
+        path.write_text(header + yaml.safe_dump(lists, sort_keys=False, allow_unicode=True),
+                        encoding="utf-8")
+        return {"lang": lang, "lists": Signals.load(home, lang).lists}
+
+    @app.post("/api/signals/test")
+    def signals_test(body: SignalsTest):
+        signals = Signals(clean_lists(body.lists))
+        matches = signals.match(body.text)
+        return {"matches": matches, "promo_suspect": "noise_filter" in matches,
+                "total_hits": sum(n for c in matches.values() for n in c.values())}
+
+    # ---- settings --------------------------------------------------------------------------
+
+    def settings_view() -> dict:
+        cfg = load_config(home)
+        return {"rate_limit_per_sec": cfg.rate_limit_per_sec, "language": cfg.language,
+                "languages": list(LANGUAGES), "data_folder": str(home), "salt": cfg.salt,
+                "next_data_folder": str(home_dir()), "version": __version__}
+
+    @app.get("/api/settings")
+    def settings_get():
+        return settings_view()
+
+    @app.put("/api/settings")
+    def settings_put(body: SettingsBody):
+        changes: dict = {}
+        if body.rate_limit_per_sec is not None:
+            changes["rate_limit_per_sec"] = body.rate_limit_per_sec
+        if body.language is not None:
+            changes["language"] = check_language(body.language)
+        if changes:
+            update_config(home, **changes)
+        restart = False
+        if body.data_folder and Path(body.data_folder) != home:
+            folder = Path(body.data_folder).expanduser()
+            if not folder.is_absolute():
+                raise UserError("Give the full path of the data folder, for example "
+                                "D:\\reddit-data.", body.data_folder)
+            try:
+                set_data_folder(folder)
+            except OSError as exc:
+                raise UserError("That folder could not be created or used. Check the path and "
+                                "that you may write there.", str(exc)) from None
+            restart = True
+        return {**settings_view(), "restart_required": restart}
+
+    @app.post("/api/settings/regenerate-salt")
+    def settings_new_salt():
+        with database() as conn:
+            if conn.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') LIMIT 1"
+                            ).fetchone():
+                raise UserError("A job is running. Wait for it to finish or pause it before "
+                                "changing the salt.", status=409)
+        regenerate_salt(home)
+        return settings_view()
+
+    # ---- the built frontend ----------------------------------------------------------------
+
+    if (WEB_DIR / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=WEB_DIR / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def frontend(path: str):
+        if path.startswith("api/"):
+            raise UserError("That address does not exist.", path, 404)
+        index = WEB_DIR / "index.html"
+        candidate = WEB_DIR / Path(path).name if path else index
+        if path and candidate.is_file() and candidate.parent == WEB_DIR:
+            return FileResponse(candidate)
+        if index.is_file():
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+        return HTMLResponse("<h1>reddit-miner</h1><p>The interface has not been built yet. "
+                            "Run <code>npm install</code> and <code>npm run build</code> in the "
+                            "<code>frontend</code> folder.</p>", status_code=503)
+
+    return app
+
+
+def open_folder(path: Path) -> None:
+    """Show a folder in the system file manager."""
+    if sys.platform == "win32":
+        os.startfile(path)   # noqa: S606 - a local folder we created
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+
+
+def is_our_server(port: int) -> bool:
+    import httpx
+    try:
+        reply = httpx.get(f"http://{HOST}:{port}/api/health", timeout=1.5)
+        return reply.status_code == 200 and reply.json().get("app") == "reddit-miner"
+    except (httpx.HTTPError, ValueError):
+        return False
+
+
+def port_is_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        return sock.connect_ex((HOST, port)) != 0
+
+
+def choose_port(preferred: int = DEFAULT_PORT) -> int:
+    for port in range(preferred, preferred + 50):
+        if port_is_free(port):
+            return port
+    raise RuntimeError("No free local port found for the reddit-miner UI.")
+
+
+def serve(port: int | None = None, open_browser: bool = True) -> None:
+    """Start the UI server on 127.0.0.1 and open it in the browser."""
+    import threading
+    import webbrowser
+
+    import uvicorn
+
+    preferred = port or DEFAULT_PORT
+    if is_our_server(preferred):          # already running: just show it again
+        print(f"reddit-miner is already running at http://{HOST}:{preferred}")
+        if open_browser:
+            webbrowser.open(f"http://{HOST}:{preferred}")
+        return
+    port = choose_port(preferred)
+    url = f"http://{HOST}:{port}"
+    print(f"reddit-miner UI: {url}  (data folder: {home_dir()})\nPress Ctrl+C to stop.")
+    if open_browser:
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    uvicorn.run(create_app(), host=HOST, port=port, log_level="warning")

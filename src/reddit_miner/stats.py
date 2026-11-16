@@ -68,6 +68,9 @@ def compute_stats(conn: sqlite3.Connection, sub: str) -> dict:
     cov = None
     if posts["n"]:
         cov = coverage(conn, sub, posts["first"], posts["last"] + 1)
+    removed_by = {r["removed_by"]: r["n"] for r in conn.execute(
+        "SELECT removed_by, COUNT(*) AS n FROM posts WHERE subreddit=? AND removed_by IS NOT NULL "
+        "GROUP BY removed_by ORDER BY n DESC", (sub,))}
     titles = [r["title"] for r in conn.execute(
         "SELECT title FROM posts WHERE subreddit=? AND title IS NOT NULL AND title!='[deleted]'",
         (sub,))]
@@ -84,6 +87,7 @@ def compute_stats(conn: sqlite3.Connection, sub: str) -> dict:
         },
         "removed_or_deleted_pct": {"posts": _pct(posts["deleted"], posts["n"]),
                                    "comments": _pct(comments["deleted"], comments["n"])},
+        "removed_posts": {"count": posts["deleted"], "by": removed_by},
         "promo_suspect": {"threads": n_promo, "share_pct": _pct(n_promo, n_threads)},
         "top_signal_phrases": [
             {"category": c, "phrase": p, "hits": n, "threads": phrase_threads[(c, p)]}

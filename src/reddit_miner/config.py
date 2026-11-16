@@ -35,6 +35,7 @@ class Config:
     chunk_tokens: int = 25000
     api_base_url: str = API_BASE_URL
     bots: list[str] = field(default_factory=lambda: list(DEFAULT_BOTS))
+    language: str = "en"             # signals language used by build jobs started from the UI
 
     @property
     def db_path(self) -> Path:
@@ -49,9 +50,29 @@ class Config:
         return frozenset(b.lower() for b in self.bots)
 
 
+def pointer_file() -> Path:
+    """Where the UI's "data folder" setting is remembered between starts."""
+    return Path.home() / ".reddit-miner" / "data_folder.txt"
+
+
 def home_dir() -> Path:
-    """Data folder: REDDIT_MINER_HOME if set, otherwise the current directory."""
-    return Path(os.environ.get("REDDIT_MINER_HOME") or Path.cwd())
+    """Data folder: REDDIT_MINER_HOME, else the folder chosen in Settings, else the current one."""
+    if os.environ.get("REDDIT_MINER_HOME"):
+        return Path(os.environ["REDDIT_MINER_HOME"])
+    try:
+        chosen = pointer_file().read_text(encoding="utf-8").strip()
+        if chosen and Path(chosen).is_dir():
+            return Path(chosen)
+    except OSError:
+        pass
+    return Path.cwd()
+
+
+def set_data_folder(folder: Path) -> None:
+    """Remember a data folder for the next start (existing data is not moved)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    pointer_file().parent.mkdir(parents=True, exist_ok=True)
+    pointer_file().write_text(str(folder.resolve()), encoding="utf-8")
 
 
 def load_config(home: Path | None = None) -> Config:
@@ -71,12 +92,9 @@ def load_config(home: Path | None = None) -> Config:
             "chunk_tokens": data.get("chunk_tokens", 25000),
             "api_base_url": data.get("api_base_url", API_BASE_URL),
             "bots": data.get("bots", list(DEFAULT_BOTS)),
+            "language": data.get("language", "en"),
         }
-        header = (
-            "# reddit-miner local settings. The salt anonymises author names;\n"
-            "# changing it changes every author hash, so keep it for the life of a database.\n"
-        )
-        path.write_text(header + yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        path.write_text(_HEADER + yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return Config(
         home=home,
         salt=str(data["salt"]),
@@ -86,7 +104,29 @@ def load_config(home: Path | None = None) -> Config:
         chunk_tokens=int(data.get("chunk_tokens", 25000)),
         api_base_url=str(data.get("api_base_url", API_BASE_URL)).rstrip("/"),
         bots=list(data.get("bots") or DEFAULT_BOTS),
+        language=str(data.get("language") or "en"),
     )
+
+
+_HEADER = (
+    "# reddit-miner local settings. The salt anonymises author names;\n"
+    "# changing it changes every author hash, so keep it for the life of a database.\n"
+)
+
+
+def update_config(home: Path, **changes) -> Config:
+    """Change settings in config.yaml (only the given keys) and return the new config."""
+    load_config(home)   # makes sure the file exists
+    path = Path(home) / "config.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    data.update(changes)
+    path.write_text(_HEADER + yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return load_config(home)
+
+
+def regenerate_salt(home: Path) -> Config:
+    """New random salt. Authors fetched from now on get different hashes than before."""
+    return update_config(home, salt=secrets.token_hex(16))
 
 
 def parse_subreddit(value: str) -> str:

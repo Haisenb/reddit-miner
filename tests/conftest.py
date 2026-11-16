@@ -37,12 +37,16 @@ class FakeArcticShift:
         self.fail_after: int | None = None   # after N requests every call is a network error
         self.busy_times = 0                  # the next N calls answer HTTP 422 "Timeout"
         self.count_override: dict[str, int] = {}
+        self.gate = None                     # a threading.Event: calls wait on it ...
+        self.gate_after = 0                  # ... once this many requests have been served
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         params = {k: v[0] for k, v in parse_qs(request.url.query.decode()).items()}
         path = request.url.path
         if self.fail_after is not None and len(self.requests) >= self.fail_after:
             raise httpx.ConnectError("simulated outage", request=request)
+        if self.gate is not None and len(self.requests) >= self.gate_after:
+            self.gate.wait(15)
         self.requests.append((path, params))
         if self.busy_times > 0:
             self.busy_times -= 1

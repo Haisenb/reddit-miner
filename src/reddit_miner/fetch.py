@@ -190,10 +190,15 @@ def run_fetch(conn: sqlite3.Connection, cfg: Config, client: ArcticShiftClient, 
         conn.execute("UPDATE fetch_state SET pages_fetched=pages_fetched+1 WHERE subreddit=?",
                      (sub,))
         conn.commit()   # rows and checkpoint land in the same transaction
+        tick()
+
+    def tick() -> None:
+        """Report progress and honour a stop request. Only called right after a commit."""
         if progress:
             pages = conn.execute("SELECT pages_fetched FROM fetch_state WHERE subreddit=?",
                                  (sub,)).fetchone()[0]
-            progress({**counters, "pages_fetched": pages,
+            progress({**counters, "pages_fetched": pages, "comments_mode": comments_mode,
+                      "estimated_posts": est["posts"] if est else None,
                       "estimated_requests": est["requests"] if est else None,
                       "since_utc": since_ts, "until_utc": until_ts})
         if should_stop and should_stop():
@@ -266,6 +271,7 @@ def run_fetch(conn: sqlite3.Connection, cfg: Config, client: ArcticShiftClient, 
                 counters["threads_done"] = index
                 if index % 25 == 0 or index == len(selected):
                     echo(f"  comments: {index:,}/{len(selected):,} posts done")
+                tick()
         checkpoint(phase="done")
         conn.commit()
     counters["phase"] = "done"

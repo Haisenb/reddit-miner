@@ -86,6 +86,35 @@ CREATE TABLE IF NOT EXISTS threads (
 );
 CREATE INDEX IF NOT EXISTS idx_threads_sub_score ON threads(subreddit, score);
 
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,              -- fetch | build | export
+    subreddit TEXT NOT NULL,
+    params TEXT NOT NULL,            -- JSON
+    status TEXT NOT NULL,            -- queued | running | paused | done | failed | cancelled
+    control TEXT,                    -- pause | cancel, requested while running
+    progress TEXT,                   -- JSON
+    error_message TEXT,
+    error_details TEXT,
+    created_at INTEGER NOT NULL,
+    started_at INTEGER,
+    finished_at INTEGER,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS job_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL,
+    ts INTEGER NOT NULL,
+    line TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_job_log_job ON job_log(job_id, id);
+
+CREATE TABLE IF NOT EXISTS pack_items (   -- threads the user ticked for the research pack
+    subreddit TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    PRIMARY KEY (subreddit, thread_id)
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS threads_fts USING fts5(
     thread_id UNINDEXED, subreddit UNINDEXED, title, body, comments
 );
@@ -94,9 +123,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS threads_fts USING fts5(
 _DELETED_RE = re.compile(r"^\[\s*(deleted|removed)(\s+by\s+[^\]]*)?\s*\]$", re.IGNORECASE)
 
 
-def connect(path: Path) -> sqlite3.Connection:
+def connect(path: Path, check_same_thread: bool = True) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=30, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
