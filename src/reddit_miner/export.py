@@ -18,6 +18,8 @@ from .signals import _phrase_pattern
 from .stats import compute_stats
 
 HEADER_RESERVE_TOKENS = 300
+LOOKAHEAD = 400          # how far down the ranking a chunk looks for threads that fit
+MIN_FILL_CHARS = 1200    # with less free space than this a chunk counts as full
 PAIN_CATEGORIES = ("complaint", "wish", "workaround", "willingness_to_pay", "emotional_trigger",
                    "switching_intent")
 
@@ -172,8 +174,9 @@ def _split_text(text: str, limit_chars: int) -> list[str]:
 def pack_chunks(threads: list[dict], sub: str, chunk_tokens: int) -> list[dict]:
     """Pack threads (already in rank order) into chunks that stay under chunk_tokens.
 
-    A thread that does not fit in the space left starts a new chunk. A thread larger than a
-    whole chunk is split at comment boundaries and continued in the next chunk.
+    Each chunk starts with the best-ranked thread not yet placed; the space left is then
+    filled with the next-ranked threads that still fit whole, so chunks are well filled. A
+    thread larger than a whole chunk is split at comment boundaries and continued.
     Returns [{"body": str, "thread_ids": [...]}].
     """
     budget = (chunk_tokens - HEADER_RESERVE_TOKENS) * 4   # characters available for threads
@@ -197,29 +200,55 @@ def pack_chunks(threads: list[dict], sub: str, chunk_tokens: int) -> list[dict]:
         if thread_id not in ids:
             ids.append(thread_id)
 
+    items = []
     for t in threads:
         blocks = thread_blocks(t, sub)
-        whole = "\n".join(blocks) + "\n\n---\n"
-        if len(whole) + 1 <= budget - used:
-            add(whole, t["id"])
+        items.append((t, blocks, "\n".join(blocks) + "\n\n---\n"))
+    placed = [False] * len(items)
+
+    def fill(start: int) -> None:
+        """Use the space left in the open chunk for the next-ranked threads that still fit."""
+        for j in range(start, min(len(items), start + LOOKAHEAD)):
+            if budget - used < MIN_FILL_CHARS:
+                return
+            if not placed[j] and len(items[j][2]) + 1 <= budget - used:
+                add(items[j][2], items[j][0]["id"])
+                placed[j] = True
+
+    for i, (t, blocks, whole) in enumerate(items):
+        if placed[i]:
             continue
+        placed[i] = True
         if len(whole) + 1 <= budget:
-            close()
             add(whole, t["id"])
-            continue
-        # oversized thread: split across chunks at block boundaries
+        else:   # oversized thread: split across chunks at block boundaries
+            cont = (f"# {t['title']} (continued)\n\n- Link: {t['url']}\n\n"
+                    "## Comments (continued)\n")
+            room = budget - len(cont) - 8
+            for block in blocks:
+                for piece in (_split_text(block, room) if len(block) > room else [block]):
+                    if used + len(piece) + 1 > budget:
+                        close()
+                        add(cont, t["id"])
+                    add(piece, t["id"])
+            if used + 6 <= budget:
+                add("\n---\n", t["id"])
+        fill(i + 1)
         close()
-        cont = f"# {t['title']} (continued)\n\n- Link: {t['url']}\n\n## Comments (continued)\n"
-        room = budget - len(cont) - 8
-        for block in blocks:
-            for piece in (_split_text(block, room) if len(block) > room else [block]):
-                if used + len(piece) + 1 > budget:
-                    close()
-                    add(cont, t["id"])
-                add(piece, t["id"])
-        close()
-    close()
     return chunks
+
+
+def _rank_ranges(ranks: list[int]) -> str:
+    """[1, 2, 3, 7, 9, 10] -> '1-3, 7, 9-10'."""
+    out, start, prev = [], ranks[0], ranks[0]
+    for r in ranks[1:] + [None]:
+        if r is not None and r == prev + 1:
+            prev = r
+            continue
+        out.append(str(start) if start == prev else f"{start}-{prev}")
+        if r is not None:
+            start = prev = r
+    return ", ".join(out)
 
 
 def chunk_header(sub: str, index: int, total: int, chunk: dict, rank: dict[str, int],
@@ -228,8 +257,9 @@ def chunk_header(sub: str, index: int, total: int, chunk: dict, rank: dict[str, 
     return (
         f"<!-- reddit-miner chunk {index} of {total} for r/{sub} -->\n"
         f"# r/{sub} research chunk {index} of {total}\n\n"
-        f"This file contains {len(ranks)} Reddit thread(s) from r/{sub}: rank {ranks[0]} to "
-        f"{ranks[-1]} of the top {n_top} by pain score (about {tokens:,} tokens). Each thread "
+        f"This file contains {len(ranks)} Reddit thread(s) from r/{sub}, ranked "
+        f"{_rank_ranges(ranks)} of the top {n_top} by pain score (about {tokens:,} tokens). "
+        "Each thread "
         "has its link, metadata, the post, then comments indented by reply depth. Authors are "
         f"anonymised hashes. `{PLACEHOLDER}` marks a removed comment kept only to preserve the "
         "reply chain. Pain scores come from phrase matching and are a rough pre-filter, not "

@@ -43,6 +43,12 @@ def main() -> None:
     parser.add_argument("--home", type=Path, default=Path.cwd())
     parser.add_argument("--out", type=Path, default=Path("docs/screenshots"))
     parser.add_argument("--live-run", default="", help="subreddit to download for real")
+    parser.add_argument("--project", default="bookkeeping",
+                        help="the project shown in the pictures")
+    parser.add_argument("--estimate", default="Bookkeeping",
+                        help="subreddit used for the New project estimate picture")
+    parser.add_argument("--also-export", default="",
+                        help="a second (large) project whose Export screen is captured too")
     parser.add_argument("--channel", default="msedge")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -96,13 +102,16 @@ def main() -> None:
         url, live, thread = start_app(args.home.resolve())
         page = new_page(url)
 
+        page.evaluate("(name) => window.localStorage.setItem('rm-project', name)",
+                      (args.live_run or args.project).lower())
+        page.reload()
+        go(page, url, "projects")
+        page.get_by_label("Subreddit").fill(args.live_run or args.estimate)
+        page.get_by_text("Last 30 days", exact=True).click()
+        page.get_by_role("button", name="Estimate").click()
+        expect(page.get_by_test_id("estimate")).to_be_visible(timeout=240000)
+        shot(page, "01-projects-new-with-estimate")
         if args.live_run:
-            go(page, url, "projects")
-            page.get_by_label("Subreddit").fill(args.live_run)
-            page.get_by_text("Last 30 days", exact=True).click()
-            page.get_by_role("button", name="Estimate").click()
-            expect(page.get_by_test_id("estimate")).to_be_visible(timeout=240000)
-            shot(page, "01-projects-new-with-estimate")
             page.get_by_role("button", name="Start").click()
             status = page.get_by_test_id("job-status")
             expect(status).to_have_text("Running", timeout=240000)
@@ -163,6 +172,24 @@ def main() -> None:
         page.get_by_test_id("copy-next").scroll_into_view_if_needed()
         shot(page, "12-export-copy-for-llm")
         page.wait_for_timeout(4200)          # let the "copied" toast go away
+
+        if args.also_export:
+            page.evaluate("(name) => window.localStorage.setItem('rm-project', name)",
+                          args.also_export.lower())
+            page.reload()
+            go(page, url, "export")
+            expect(page.get_by_test_id("export-preview")).to_contain_text("Total tokens",
+                                                                          timeout=60000)
+            shot(page, "20-export-large-project-compact-on")
+            page.get_by_label("Compact").uncheck()
+            expect(page.get_by_test_id("export-preview")).to_contain_text("That is a lot",
+                                                                          timeout=60000)
+            page.get_by_test_id("export-preview").scroll_into_view_if_needed()
+            shot(page, "21-export-large-project-compact-off")
+            page.get_by_label("Compact").check()
+            page.evaluate("(name) => window.localStorage.setItem('rm-project', name)",
+                          (args.live_run or args.project).lower())
+            page.reload()
 
         go(page, url, "settings")
         expect(page.get_by_label("Requests per second")).to_be_visible()

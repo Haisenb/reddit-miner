@@ -175,3 +175,20 @@ def test_cli_compact_flag(home, conn, cfg, seed):
     assert plain.exit_code == 0 and "compact:" not in plain.output
     assert runner.invoke(app, ["export", "r/TestSub", "--compact", "-1"]).exit_code == 1
     assert "--compact" in runner.invoke(app, ["export", "--help"]).output
+
+
+def test_chunks_are_filled_with_later_threads_that_still_fit():
+    from reddit_miner.export import _rank_ranges, pack_chunks
+
+    def sized(tid, chars):
+        return thread([c(f"{tid}x", 0, 1, text="w" * chars)]) | {"id": tid, "title": f"T {tid}"}
+
+    limit = 2000                                  # tokens; 1,700 usable = 6,800 characters
+    threads = [sized("big1", 4500), sized("big2", 4500), sized("big3", 4500),
+               sized("s1", 1200), sized("s2", 1200), sized("s3", 1200)]
+    chunks = pack_chunks(threads, "t", limit)
+    assert [ch["thread_ids"] for ch in chunks] == [["big1", "s1"], ["big2", "s2"], ["big3", "s3"]]
+    assert all(est_tokens(ch["body"]) <= limit - 300 for ch in chunks)
+    placed = [tid for ch in chunks for tid in ch["thread_ids"]]
+    assert sorted(placed) == sorted(t["id"] for t in threads)          # each thread exactly once
+    assert _rank_ranges([1, 2, 3, 7, 9, 10]) == "1-3, 7, 9-10" and _rank_ranges([4]) == "4"
