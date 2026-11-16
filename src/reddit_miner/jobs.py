@@ -247,9 +247,10 @@ class Worker:
                 pack = get_pack(conn, sub) if params.get("use_pack") else None
                 result = run_export(conn, cfg, sub, float(params.get("min_score") or 0),
                                     int(params.get("top") or 100), log, formats=formats,
-                                    thread_ids=pack)
+                                    thread_ids=pack, compact=params.get("compact"))
                 set_progress({"step": "done", "percent": 100.0, "threads": result["threads"],
-                              "top": result["top"], "formats": result["formats"]})
+                              "top": result["top"], "formats": result["formats"],
+                              "compact": result["compact"]})
             else:
                 raise ValueError(f"unknown job kind: {job['kind']}")
             log("Finished")

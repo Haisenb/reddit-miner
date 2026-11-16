@@ -26,7 +26,7 @@ from . import __version__, db, jobs, query
 from .api import ApiError, ArcticShiftClient
 from .config import (home_dir, load_config, parse_subreddit, regenerate_salt, set_data_folder,
                      update_config)
-from .export import FORMATS, est_tokens
+from .export import COMPACT_DEFAULT, FORMATS, compact_default, est_tokens, preview_export
 from .fetch import MAX_UNATTENDED_SEC, coverage, dates_to_window, days_to_window, estimate
 from .prompts import prompt_lenses
 from .signals import CATEGORIES, Signals, signals_path
@@ -68,6 +68,7 @@ class JobRequest(FetchRequest):
     min_score: float = 0
     top: int = Field(100, ge=1, le=100_000)
     use_pack: bool = False
+    compact: Optional[int] = Field(None, ge=0, le=100_000)   # None = automatic, 0 = full
 
 
 class PackChange(BaseModel):
@@ -239,7 +240,8 @@ def create_app(home: Path | None = None, start_worker: bool = True) -> FastAPI:
                 if body.use_pack and not query.get_pack(conn, sub):
                     raise UserError("The research pack is empty. Tick some threads on the "
                                     "Threads screen first.")
-                params = body.model_dump(include={"formats", "min_score", "top", "use_pack"})
+                params = body.model_dump(include={"formats", "min_score", "top", "use_pack",
+                                                  "compact"})
             else:
                 raise UserError("Unknown kind of job.", body.kind)
             job = jobs.create_job(conn, body.kind, sub, params)
@@ -400,9 +402,24 @@ def create_app(home: Path | None = None, start_worker: bool = True) -> FastAPI:
             pack = query.get_pack(conn, sub)
             threads = conn.execute("SELECT COUNT(*) FROM threads WHERE subreddit=?",
                                    (sub,)).fetchone()[0]
+            comments = conn.execute("SELECT COUNT(*) FROM comments WHERE subreddit=?",
+                                    (sub,)).fetchone()[0]
+            auto = compact_default(conn, sub)
         return {"dir": str(out), "exists": out.is_dir(), "formats": formats, "chunks": chunks,
                 "prompts": prompt_lenses(sub), "pack_size": len(pack), "threads": threads,
-                "chunk_token_limit": load_config(home).chunk_tokens}
+                "chunk_token_limit": load_config(home).chunk_tokens, "comments": comments,
+                "compact_default": auto, "compact_size": COMPACT_DEFAULT}
+
+    @app.get("/api/projects/{subreddit}/export-preview")
+    def export_preview(subreddit: str, min_score: float = 0, top: int = 100, compact: int = 0,
+                       use_pack: bool = False):
+        """Estimated tokens and number of chunks for these options, before anything is written."""
+        sub = sub_of(subreddit)
+        if top < 1 or compact < 0:
+            raise UserError("Top threads must be 1 or more, and compact 0 or more.")
+        with database() as conn:
+            pack = query.get_pack(conn, sub) if use_pack else None
+            return preview_export(conn, load_config(home), sub, min_score, top, compact, pack)
 
     @app.get("/api/projects/{subreddit}/chunks/{name}")
     def chunk_text(subreddit: str, name: str):

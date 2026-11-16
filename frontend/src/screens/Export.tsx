@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ClipboardCopy, Download, FolderSearch, RotateCcw } from "lucide-react";
-import { get, post, toApiError, type ApiError, type ExportsInfo, type Job } from "../api";
+import { get, post, toApiError, type ApiError, type ExportPreview, type ExportsInfo, type Job } from "../api";
 import { useApp } from "../App";
 import { bytes, dayTime, num } from "../lib/format";
 import { Badge, Button, Card, cx, EmptyState, ErrorBox, Field, inputClass, Loading, Notice, Page, useLoad, useToast } from "../ui";
@@ -40,6 +40,11 @@ export function ExportScreen() {
   const [minScore, setMinScore] = useState("0");
   const [top, setTop] = useState("100");
   const [source, setSource] = useState<"top" | "pack">("top");
+  const [compact, setCompact] = useState(false);
+  const [compactSize, setCompactSize] = useState("40");
+  const [preview, setPreview] = useState<ExportPreview | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [defaultsFor, setDefaultsFor] = useState<string | null>(null);
   const [running, setRunning] = useState<string | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [lens, setLens] = useState(1);
@@ -53,7 +58,35 @@ export function ExportScreen() {
   const chunks = data?.chunks ?? [];
   const position = chunks.length > 0 ? next % chunks.length : 0;
   const topValue = Number(top);
-  const optionsValid = Number.isInteger(topValue) && topValue >= 1 && Number.isFinite(Number(minScore));
+  const compactValue = Number(compactSize);
+  const compactValid = !compact || (Number.isInteger(compactValue) && compactValue >= 1);
+  const optionsValid = Number.isInteger(topValue) && topValue >= 1 && minScore !== "" && Number.isFinite(Number(minScore)) && compactValid;
+  const compactParam = compact ? compactValue : 0;
+
+  // large projects start with Compact switched on
+  useEffect(() => {
+    if (!data || !sub || info.loading || defaultsFor === sub) return;
+    setDefaultsFor(sub);
+    setCompact(data.compact_default > 0);
+    setCompactSize(String(data.compact_default > 0 ? data.compact_default : data.compact_size));
+  }, [data, sub, defaultsFor, info.loading]);
+
+  // estimate tokens and chunks for the chosen options before anything is written
+  const hasThreads = (data?.threads ?? 0) > 0;
+  const ready = defaultsFor === sub;
+  useEffect(() => {
+    if (!sub || !hasThreads || !optionsValid || !ready) { setPreview(null); return; }
+    let cancelled = false;
+    setPreviewBusy(true);
+    const timer = window.setTimeout(() => {
+      const query = new URLSearchParams({ min_score: minScore, top: String(topValue), compact: String(compactParam), use_pack: String(source === "pack") });
+      get<ExportPreview>(`/api/projects/${sub}/export-preview?${query.toString()}`)
+        .then((result) => { if (!cancelled) setPreview(result); })
+        .catch(() => { if (!cancelled) setPreview(null); })
+        .finally(() => { if (!cancelled) setPreviewBusy(false); });
+    }, 300);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [sub, hasThreads, optionsValid, ready, minScore, topValue, compactParam, source]);
 
   async function runExport(formats: string[] | null, label: string) {
     if (!sub || !optionsValid) return;
@@ -62,7 +95,7 @@ export function ExportScreen() {
     try {
       const job = await post<Job>("/api/jobs", {
         kind: "export", subreddit: sub, formats, min_score: Number(minScore), top: topValue,
-        use_pack: source === "pack",
+        use_pack: source === "pack", compact: compactParam,
       });
       for (let i = 0; i < 600; i += 1) {            // exports take seconds; wait for the result
         const state = await get<Job>(`/api/jobs/${job.id}`);
@@ -160,6 +193,38 @@ export function ExportScreen() {
                   </label>
                 </div>
               </fieldset>
+            </div>
+            <div className="mt-6 grid gap-6 border-t border-line pt-6 md:grid-cols-[minmax(0,1fr)_170px]">
+              <label className="flex cursor-pointer items-start gap-3 text-sm">
+                <input type="checkbox" className="mt-1 size-4 accent-[var(--accent)]" checked={compact} onChange={(e) => setCompact(e.target.checked)} />
+                <span>
+                  <span className="font-medium text-ink">Compact</span>
+                  <span className="block text-[13px] text-muted">
+                    Keeps the post, the top comments by score, every reply by the original poster and every comment that matched a signal phrase.
+                    Applies to threads.jsonl, threads_md and chunks. Recommended for large projects; this one has {num(data.comments)} comments
+                    {data.compact_default > 0 ? ", so it is on by default." : "."}
+                  </span>
+                </span>
+              </label>
+              <Field label="Top comments per thread" error={compactValid ? null : "Enter a whole number of 1 or more."}>
+                {(props) => <input {...props} type="number" min={1} inputMode="numeric" className={inputClass} value={compactSize} disabled={!compact} onChange={(e) => setCompactSize(e.target.value)} />}
+              </Field>
+            </div>
+            <div className="mt-6 rounded-md border border-line bg-sunken px-4 py-3" data-testid="export-preview" aria-live="polite">
+              <div className="text-[13px] font-medium text-ink">What this export will contain</div>
+              {preview ? (
+                <dl className={cx("mt-2 grid grid-cols-2 gap-4 text-sm md:grid-cols-4", previewBusy && "opacity-60")}>
+                  <div><dt className="text-[12px] uppercase tracking-wide text-faint">Threads in chunks</dt><dd className="text-lg font-semibold tabular-nums">{num(preview.top)}</dd></div>
+                  <div><dt className="text-[12px] uppercase tracking-wide text-faint">Chunks</dt><dd className="text-lg font-semibold tabular-nums">{num(preview.chunks)}</dd></div>
+                  <div><dt className="text-[12px] uppercase tracking-wide text-faint">Total tokens (estimate)</dt><dd className="text-lg font-semibold tabular-nums">{num(preview.chunk_tokens)}</dd></div>
+                  <div><dt className="text-[12px] uppercase tracking-wide text-faint">Comments included</dt><dd className="text-lg font-semibold tabular-nums">{num(preview.comments_shown)} <span className="text-[13px] font-normal text-muted">of {num(preview.comments_total)}</span></dd></div>
+                </dl>
+              ) : (
+                <p className="mt-1 text-[13px] text-muted">{optionsValid ? "Calculating the size of this export." : "Fix the options above to see the size of this export."}</p>
+              )}
+              {preview && preview.chunk_tokens > 1_000_000 ? (
+                <p className="mt-2 text-[13px] text-warn">That is a lot to paste into an assistant. Switch on Compact or lower Top threads.</p>
+              ) : null}
             </div>
           </Card>
 

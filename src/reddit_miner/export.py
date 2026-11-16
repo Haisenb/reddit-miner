@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,11 +14,73 @@ from typing import Callable
 from .clean import PLACEHOLDER
 from .config import Config
 from .prompts import render_prompts
+from .signals import _phrase_pattern
 from .stats import compute_stats
 
 HEADER_RESERVE_TOKENS = 300
 PAIN_CATEGORIES = ("complaint", "wish", "workaround", "willingness_to_pay", "emotional_trigger",
                    "switching_intent")
+
+
+PARENT_OMITTED = "[parent omitted]"
+COMPACT_DEFAULT = 40              # comments kept per thread by a compact export
+COMPACT_AUTO_COMMENTS = 20_000    # projects with more comments than this export compact by default
+
+
+def compact_default(conn: sqlite3.Connection, sub: str) -> int:
+    """0 (full export) for normal projects, 40 for projects with more than 20,000 comments."""
+    n = conn.execute("SELECT COUNT(*) FROM comments WHERE subreddit=?", (sub,)).fetchone()[0]
+    return COMPACT_DEFAULT if n > COMPACT_AUTO_COMMENTS else 0
+
+
+def op_hashes(conn: sqlite3.Connection, sub: str) -> dict[str, str | None]:
+    return {r["id"]: r["author_hash"] for r in conn.execute(
+        "SELECT id, author_hash FROM posts WHERE subreddit=?", (sub,))}
+
+
+def compact_thread(t: dict, keep_top: int, op_hash: str | None) -> dict:
+    """A smaller copy of a thread: the post, the top `keep_top` comments by score, every reply
+    by the OP and every comment that matched a signal phrase.
+
+    The reply structure is kept. Where a kept comment's parent was left out, one
+    '[parent omitted]' line stands in for it. The copy carries comments_shown/comments_total.
+    """
+    comments = t["comments"]
+    real = [i for i, c in enumerate(comments) if c["author"] is not None or c["text"] != PLACEHOLDER]
+    keep = set(sorted(real, key=lambda i: (-(comments[i]["score"] or 0), i))[:max(keep_top, 0)])
+    phrases = [p for cat, hits in t["matched_signals"].items() if cat != "noise_filter" for p in hits]
+    pattern = re.compile("|".join(_phrase_pattern(p) for p in phrases), re.IGNORECASE) \
+        if phrases else None
+    for i in real:
+        c = comments[i]
+        if (op_hash and c["author"] == op_hash) or (pattern and pattern.search(c["text"])):
+            keep.add(i)
+
+    out: list[dict] = []
+    stack: list[dict] = []           # ancestors of the current comment
+    marker_depth: dict[str, int] = {}
+    for i, c in enumerate(comments):
+        while stack and stack[-1]["depth"] >= c["depth"]:
+            stack.pop()
+        parent = stack[-1] if stack else None
+        entry = {"id": c["id"], "depth": c["depth"], "kept": i in keep, "new_depth": 0,
+                 "deleted": i not in real}
+        if entry["kept"]:
+            if parent is None:
+                depth = 0
+            elif parent["kept"]:
+                depth = parent["new_depth"] + 1
+            else:
+                if parent["id"] not in marker_depth:
+                    base = next((s["new_depth"] + 1 for s in reversed(stack) if s["kept"]), 0)
+                    marker_depth[parent["id"]] = base
+                    out.append({"id": parent["id"], "author": None, "depth": base, "score": None,
+                                "text": PLACEHOLDER if parent["deleted"] else PARENT_OMITTED})
+                depth = marker_depth[parent["id"]] + 1
+            entry["new_depth"] = depth
+            out.append({**c, "depth": depth})
+        stack.append(entry)
+    return {**t, "comments": out, "comments_shown": len(keep), "comments_total": len(real)}
 
 
 def est_tokens(text: str) -> int:
@@ -79,14 +142,17 @@ def thread_blocks(t: dict, sub: str) -> list[str]:
         head.append("- Promo suspect: yes (matched the noise filter)")
     if t.get("removed_by"):
         head.append(f"- Removed by: {t['removed_by']} (post text kept because comments survive)")
+    if "comments_total" in t:
+        head.append(f"- Showing {t['comments_shown']:,} of {t['comments_total']:,} comments "
+                    "(compact export: top comments by score, OP replies and signal matches)")
     head += ["", "## Post", "", t["body"] or "(no text)", "", "## Comments", ""]
     if not t["comments"]:
         head.append("(no comments)")
     blocks = ["\n".join(head)]
     for c in t["comments"]:
         indent = "  " * c["depth"]
-        if c["text"] == PLACEHOLDER and c["author"] is None:
-            blocks.append(f"{indent}- {PLACEHOLDER}")
+        if c["author"] is None and c["text"] in (PLACEHOLDER, PARENT_OMITTED):
+            blocks.append(f"{indent}- {c['text']}")
             continue
         label = f"**{c['author'] or 'unknown'}** (score {c['score']})"
         lines = c["text"].split("\n")
@@ -173,13 +239,55 @@ def chunk_header(sub: str, index: int, total: int, chunk: dict, rank: dict[str, 
 FORMATS = ("threads_jsonl", "threads_md", "chunks", "pain_candidates", "prompts", "stats")
 
 
+def select_threads(conn: sqlite3.Connection, sub: str, min_score: float, top: int,
+                   compact: int | None = None, thread_ids: list[str] | None = None
+                   ) -> tuple[list[dict], list[dict], int]:
+    """(all threads >= min_score, the threads for threads_md/chunks, compact N actually used).
+
+    compact=None means automatic: 40 for projects with more than 20,000 comments, else off.
+    With compact on, every returned thread is the compact copy; the full threads are kept
+    only for the pain-candidate snippets, which the caller reads before compaction.
+    """
+    keep = compact_default(conn, sub) if compact is None else max(int(compact), 0)
+    threads = load_threads(conn, sub, min_score)
+    if thread_ids is not None:
+        wanted = set(thread_ids)
+        top_threads = [t for t in load_threads(conn, sub, -1e18) if t["id"] in wanted]
+    else:
+        top_threads = threads[:top]
+    if keep:
+        ops = op_hashes(conn, sub)
+        done = {t["id"]: compact_thread(t, keep, ops.get(t["id"])) for t in threads}
+        top_threads = [done.get(t["id"]) or compact_thread(t, keep, ops.get(t["id"]))
+                       for t in top_threads]
+        threads = [done[t["id"]] for t in threads]
+    return threads, top_threads, keep
+
+
+def preview_export(conn: sqlite3.Connection, cfg: Config, sub: str, min_score: float, top: int,
+                   compact: int | None = None, thread_ids: list[str] | None = None) -> dict:
+    """What an export with these options would produce, without writing anything."""
+    threads, top_threads, keep = select_threads(conn, sub, min_score, top, compact, thread_ids)
+    chunks = pack_chunks(top_threads, sub, cfg.chunk_tokens)
+    return {
+        "compact": keep, "threads": len(threads), "top": len(top_threads), "chunks": len(chunks),
+        "chunk_tokens": sum(est_tokens(c["body"]) + 150 for c in chunks),
+        "jsonl_tokens": sum(est_tokens(json.dumps(t, ensure_ascii=False)) for t in threads),
+        "comments_shown": sum(t.get("comments_shown", t["num_comments"]) for t in top_threads),
+        "comments_total": sum(t["num_comments"] for t in top_threads),
+        "chunk_token_limit": cfg.chunk_tokens,
+    }
+
+
 def run_export(conn: sqlite3.Connection, cfg: Config, sub: str, min_score: float, top: int,
                echo: Callable[[str], None], formats: set[str] | None = None,
-               thread_ids: list[str] | None = None) -> dict:
+               thread_ids: list[str] | None = None, compact: int | None = None) -> dict:
     """Write the export files. `formats` limits which ones (default: all six).
 
     With `thread_ids` (a hand-picked research pack), threads_md/ and chunks/ contain exactly
-    those threads instead of the top N.
+    those threads instead of the top N. `compact` keeps only the top N comments per thread
+    (plus OP replies and signal matches) in threads.jsonl, threads_md/ and chunks/;
+    None = automatic (on for projects with more than 20,000 comments), 0 = off.
     """
     formats = set(FORMATS) if formats is None else set(formats)
     unknown = formats - set(FORMATS)
@@ -189,17 +297,18 @@ def run_export(conn: sqlite3.Connection, cfg: Config, sub: str, min_score: float
     for folder in ("threads_md", "chunks", "research_pack"):
         (out / folder).mkdir(parents=True, exist_ok=True)
 
-    threads = load_threads(conn, sub, min_score)
-    if thread_ids is not None:
-        wanted = set(thread_ids)
-        top_threads = [t for t in load_threads(conn, sub, -1e18) if t["id"] in wanted]
-        top_label = f"{len(top_threads)} picked for the research pack"
-    else:
-        top_threads = threads[:top]
-        top_label = f"top {top}"
+    full_threads = load_threads(conn, sub, min_score) if "pain_candidates" in formats else []
+    threads, top_threads, keep = select_threads(conn, sub, min_score, top, compact, thread_ids)
+    top_label = (f"{len(top_threads)} picked for the research pack" if thread_ids is not None
+                 else f"top {top}")
     result: dict = {"dir": out, "threads": len(threads), "top": len(top_threads),
-                    "formats": sorted(formats)}
+                    "formats": sorted(formats), "compact": keep}
     echo(f"Exporting r/{sub} to {out}")
+    if keep:
+        shown = sum(t["comments_shown"] for t in top_threads)
+        total = sum(t["comments_total"] for t in top_threads)
+        echo(f"  compact: top {keep} comments per thread plus OP replies and signal matches "
+             f"({shown:,} of {total:,} comments in the top threads)")
 
     if "threads_jsonl" in formats:
         with open(out / "threads.jsonl", "w", encoding="utf-8", newline="\n") as fh:
@@ -229,11 +338,11 @@ def run_export(conn: sqlite3.Connection, cfg: Config, sub: str, min_score: float
             (out / "chunks" / f"chunk_{i:03d}.md").write_text(text, encoding="utf-8",
                                                               newline="\n")
         result.update(chunks=len(chunks), chunk_tokens=chunk_sizes)
-        echo(f"  chunks/: {len(chunks)} file(s), largest about {max(chunk_sizes, default=0):,} "
-             f"tokens (limit {cfg.chunk_tokens:,})")
+        echo(f"  chunks/: {len(chunks)} file(s), about {sum(chunk_sizes):,} tokens in total, "
+             f"largest about {max(chunk_sizes, default=0):,} (limit {cfg.chunk_tokens:,})")
 
     if "pain_candidates" in formats:
-        candidates = [t for t in threads
+        candidates = [t for t in full_threads
                       if any(c in t["matched_signals"] for c in PAIN_CATEGORIES)]
         with open(out / "pain_candidates.csv", "w", encoding="utf-8-sig", newline="") as fh:
             writer = csv.writer(fh)

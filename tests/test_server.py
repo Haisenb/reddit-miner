@@ -332,6 +332,26 @@ def test_research_pack_selection_and_export_job(client, seeded, home):
     assert all(f["exists"] for f in info["formats"]) and len(info["formats"]) == 6
 
 
+def test_export_preview_and_compact_export_job(client, seeded, home):
+    info = client.get("/api/projects/testsub/exports").json()
+    assert info["comments"] == 3 and info["compact_default"] == 0 and info["compact_size"] == 40
+    full = client.get("/api/projects/testsub/export-preview").json()
+    assert full["compact"] == 0 and full["threads"] == 4 and full["chunks"] == 1
+    assert full["comments_shown"] == full["comments_total"] == 3 and full["chunk_tokens"] > 100
+    small = client.get("/api/projects/testsub/export-preview?compact=1&top=2").json()
+    assert small["compact"] == 1 and small["top"] == 2 and small["comments_shown"] == 3
+    assert not (home / "exports" / "testsub" / "threads.jsonl").exists()   # a preview writes nothing
+    assert client.get("/api/projects/testsub/export-preview?top=0").status_code == 400
+
+    job = client.post("/api/jobs", json={"kind": "export", "subreddit": "testsub", "compact": 1})
+    done = wait_for(client, job.json()["id"])
+    assert done["status"] == "done" and done["progress"]["compact"] == 1
+    lines = (home / "exports" / "testsub" / "threads.jsonl").read_text("utf-8").splitlines()
+    first = json.loads(lines[0])
+    assert first["id"] == "pain1" and first["comments_total"] == 2 and first["comments_shown"] == 2
+    assert any("compact: top 1 comments per thread" in e["line"] for e in done["log"])
+
+
 def test_open_exports_folder(client, seeded, home, monkeypatch):
     opened = []
     monkeypatch.setattr(server, "open_folder", opened.append)

@@ -221,6 +221,21 @@ export interface ExportsInfo {
   pack_size: number;
   threads: number;
   chunk_token_limit: number;
+  comments: number;
+  compact_default: number;
+  compact_size: number;
+}
+
+export interface ExportPreview {
+  compact: number;
+  threads: number;
+  top: number;
+  chunks: number;
+  chunk_tokens: number;
+  jsonl_tokens: number;
+  comments_shown: number;
+  comments_total: number;
+  chunk_token_limit: number;
 }
 
 export interface SettingsData {

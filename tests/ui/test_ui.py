@@ -244,6 +244,17 @@ def test_every_screen_has_no_stray_debug_text(page, server):
     page.get_by_role("button", name="Export all").click()
     expect(page.get_by_text("Exported", exact=True)).to_have_count(6)
     expect(page.get_by_test_id("copy-next")).to_contain_text("Copy chunk 1 of")
+    preview = page.get_by_test_id("export-preview")
+    expect(preview).to_contain_text("Total tokens (estimate)")
+    expect(page.get_by_label("Compact")).not_to_be_checked()            # small project: off
+    before = preview.inner_text()
+    page.get_by_label("Compact").check()
+    page.get_by_label("Top comments per thread").fill("1")
+    expect(preview).not_to_have_text(before)                            # the estimate follows
+    with page.expect_request("**/api/jobs") as sent:
+        page.get_by_role("button", name="Export all").click()
+    assert sent.value.post_data_json["compact"] == 1
+    expect(page.get_by_text("All files exported")).to_be_visible()
     check("export with data")
     for route, name in (("threads", "threads with data"), ("signals", "signals with data"),
                         ("settings", "settings with data"), ("projects", "projects with data")):

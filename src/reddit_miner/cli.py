@@ -133,6 +133,11 @@ def export(
                                                              "pain score."),
     top: int = typer.Option(100, "--top", help="How many top threads go into threads_md/ and "
                                                "chunks/."),
+    compact: Optional[int] = typer.Option(
+        None, "--compact",
+        help="Keep only the top N comments per thread, plus OP replies and comments that "
+             "matched a signal phrase (try 40). 0 = full export. Default: 40 for projects "
+             "with more than 20,000 comments, otherwise full."),
 ) -> None:
     """Write all export formats to exports/<sub>/."""
     sub = _sub(subreddit)
@@ -141,7 +146,9 @@ def export(
     try:
         if not conn.execute("SELECT 1 FROM threads WHERE subreddit=? LIMIT 1", (sub,)).fetchone():
             raise _fail(f"no threads for r/{sub} yet. Run: reddit-miner build r/{sub}")
-        run_export(conn, cfg, sub, min_score, max(top, 1), typer.echo)
+        if compact is not None and compact < 0:
+            raise _fail("--compact must be 0 or more")
+        run_export(conn, cfg, sub, min_score, max(top, 1), typer.echo, compact=compact)
     finally:
         conn.close()
 
