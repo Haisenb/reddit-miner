@@ -1,58 +1,78 @@
 # HANDOFF
 
 Working notes so a fresh session can continue. Updated at every milestone.
-The requirements are in `SPEC.md` (a copy of `reddit-miner-fable-prompt.md`). User-facing
-documentation is `README.md`.
+The requirements are in `SPEC.md` (a copy of `reddit-miner-fable-prompt.md`) plus the user's
+later instructions, summarised under "Decisions". User-facing documentation is `README.md`.
 
-## Status
+## Status (2026-11-16)
 
 | Milestone | State |
 |---|---|
-| Phase 1: engine + CLI | Done, approved by the user, committed |
-| Phase 1 follow-ups (mention scrubbing, `--keep-mod-removed`) | Done, committed |
-| Phase 2a: FastAPI backend, background jobs, SSE | Done, committed |
-| Phase 2b: React UI, six screens, `reddit-miner ui`, `start.bat` | Done, committed |
-| Phase 2c: Playwright UI tests and screenshots with real r/Bookkeeping data | Done, committed; waiting for the user's review |
-| Phase 3: Windows packaging (optional) | Not started; needs the user's go-ahead |
+| Phase 1: engine + CLI | Done, approved |
+| Phase 2: web UI (backend, six screens, browser tests, screenshots) | Done, approved |
+| Compact export | Done, committed |
+| Max comments per post, estimate from real comment counts | Done, committed |
+| Queue position text, worker that survives errors, data-folder lock | Done, committed |
+| Proof on real r/askreddit and r/bookkeeping data, new screenshots | Done, committed |
+| Phase 3: Windows build with PyInstaller | Built and smoke-tested; see limits below |
+
+Nothing is in progress. The next step is the user's review.
 
 ## What exists
 
-- `src/reddit_miner/` engine and CLI (Phase 1):
+- `src/reddit_miner/` engine and CLI:
   - `config.py` data folder, `config.yaml`, author hashing. `db.py` schema, upserts.
   - `api.py` Arctic Shift client (rate limit, retries). `fetch.py` resumable fetch, estimate,
-    coverage report, progress/stop callbacks. `dump.py` `.zst` ingestion.
+    per-post comment cap, live time estimate, coverage report. `dump.py` `.zst` ingestion.
   - `clean.py` whitespace, mention scrubbing, tree rebuild. `extract.py` domains, money, brands.
   - `signals.py` phrase matching and scoring. `build.py` assembles threads.
-  - `export.py` six export formats (selectable). `stats.py`. `prompts.py`. `cli.py`.
-  - `defaults/signals.yaml`, `defaults/signals.nl.yaml` packaged phrase lists.
-- Web UI backend (Phase 2), a thin layer; all logic stays in the engine:
-  - `jobs.py` job rows in SQLite plus one worker thread that calls the engine.
-  - `query.py` read-only queries (projects, thread list with FTS search, research pack).
-  - `server.py` FastAPI app (`create_app`), routes, SSE, static files, `serve()`.
+  - `export.py` six export formats, compact export, chunk packing, export preview.
+  - `stats.py`, `prompts.py`, `cli.py`.
+- Web UI backend, a thin layer over the engine:
+  - `jobs.py` job rows in SQLite, queue info, one worker thread that calls the engine.
+  - `query.py` read-only queries. `server.py` FastAPI app, SSE, data-folder lock, `serve()`.
   - `web/` the built frontend (committed, so no Node at runtime).
-- `frontend/` React + Vite + TypeScript + Tailwind source. `src/screens/*.tsx` are the six
-  screens, `src/ui.tsx` shared components, `src/api.ts` the typed client, `src/lib/dates.ts`
-  the date presets (unit-tested in `dates.test.ts`).
-- `tests/` 110 tests, no network. `conftest.py` has `FakeArcticShift`, which replays
-  responses recorded from the real API. `test_server.py` covers the backend, `tests/ui/`
-  the browser tests. `tests/ui/take_screenshots.py` regenerates `docs/screenshots/`.
+- `frontend/` React + Vite + TypeScript + Tailwind source (`src/screens/*.tsx`).
+- `packaging/launcher.py`, `packaging/build.bat` the Windows build.
+- `tests/` 137 tests, no network: engine, `test_compact.py`, `test_fetch_cap.py`,
+  `test_safety.py`, `test_server.py`, and browser tests in `tests/ui/`.
+  `tests/ui/take_screenshots.py` regenerates `docs/screenshots/`.
 - Local data in the project folder (git-ignored): `config.yaml` (salt), `reddit_miner.db`,
-  `signals.yaml`, `exports/bookkeeping/`.
+  `signals.yaml`, `exports/bookkeeping/`, `exports/askreddit/`.
 
 ## How to run
 
 ```
 .venv\Scripts\activate
-python -m pytest                      # everything, about 30 seconds
+python -m pytest                      # everything, about 45 seconds
 reddit-miner ui                       # or double-click start.bat
 cd frontend && npm run build          # after changing the UI; then commit src/reddit_miner/web
-python tests/ui/take_screenshots.py --home . --out docs/screenshots
+python tests/ui/take_screenshots.py --home . --out docs/screenshots --also-export askreddit
+packaging\build.bat                   # builds dist\reddit-miner\reddit-miner.exe
 ```
 
 The venv is Python 3.12.13 (`uv venv --python 3.12 .venv`, then
 `uv pip install --python .venv/Scripts/python.exe -e ".[dev]"`). Node 24 is on this machine.
 
-## Decisions made (where the spec was silent)
+## Rebuilding the Windows program (Phase 3)
+
+1. `uv pip install --python .venv\Scripts\python.exe pyinstaller` (once).
+2. If the UI changed: `cd frontend && npm run build`.
+3. `packaging\build.bat`. It runs PyInstaller in one-folder mode with
+   `--collect-data reddit_miner` (the built UI and the default signal files) and
+   `--collect-submodules uvicorn`. Output: `dist\reddit-miner\` (about 39 MB), not committed.
+4. Copy the whole `dist\reddit-miner\` folder to the target PC and double-click
+   `reddit-miner.exe`. A console window stays open while it runs; closing it stops the
+   program. With arguments the exe is the command line tool (`reddit-miner.exe stats r/X`).
+5. The packaged program keeps its data in `Documents\reddit-miner` unless
+   `REDDIT_MINER_HOME` is set or a folder was chosen in Settings.
+
+Tested on this machine: the exe, copied to another folder and started with a bare environment
+(no Python on PATH), served the UI and its assets, the UI rendered in Edge with no JavaScript
+errors, the packaged Dutch signal file loaded, a second start on the same data folder was
+refused with the clear message, and `stats` worked through the exe.
+
+## Decisions made
 
 Engine:
 - `--days N` = N x 24 hours ending now (UTC). `--until` includes that whole day.
@@ -62,49 +82,65 @@ Engine:
 - The API sometimes answers HTTP 422 "Timeout. Maybe slow down a bit"; the client retries it.
 - `top-posts` ranks by `score + num_comments`. Every post is stored; only posts whose
   comments were fetched (`comments_fetched_at`) become threads.
+- `--max-comments-per-post` (default 1000, top-posts mode only, 0 = no cap). The archive
+  only pages by time, so the cap keeps the earliest comments of a post, not the top-scored
+  ones. Paging stops at the first page that reaches the cap, so a post can hold slightly more.
+- Time estimate: the first one is an upper bound from the count endpoint, at 1.7 seconds per
+  request (measured on real runs: 245 requests in 425 s, 255 in 469 s). After the posts
+  phase it is rebuilt from each selected post's `num_comments`, the largest page the server
+  has returned so far, and the measured seconds per request, and reported on every page.
 - Removed posts: any `removed_by_category` means the body is treated as deleted.
   `--keep-mod-removed` (default off) stores the text for `moderator` and `automod_filtered`
   removals when the archive still has it; build uses it only if comments survive.
 - Bot comments are dropped with the replies under them. Duplicate comment = same author,
   same text. Build scrubs `u/Name` to `u/[user]`; the raw tables keep the archived text.
 - Author hash is `u_` + 6 hex characters. Tokens = characters / 4. `export --top` = 100.
+- Compact export (`--compact N`): per thread the top N comments by score, every OP reply and
+  every comment matching one of the thread's signal phrases (noise-filter phrases do not
+  count). One `[parent omitted]` line stands in for a dropped parent; a dropped deleted
+  parent stays `[deleted parent]`. Threads get `comments_shown` and `comments_total` in
+  `threads.jsonl` and a "Showing X of Y comments" line in Markdown. `pain_candidates.csv`
+  is not affected. Default: off, or 40 when the project has more than 20,000 comments;
+  `--compact 0` forces a full export.
+- Chunk packing: each chunk starts with the best-ranked unplaced thread, then is filled with
+  the next-ranked threads that still fit whole, so a chunk can hold ranks like "1, 3, 34".
 
 Web UI:
-- Jobs run in a worker thread inside the server process, not a subprocess: simpler, testable
-  with the fake API, and state is in SQLite either way. One job runs at a time.
-- A "run" started from the UI is fetch followed by build. Export is separate (Export screen).
+- Jobs run in a worker thread inside the server process. One job runs at a time.
+- A run started from the UI is fetch followed by build. Export is separate.
 - Pause/cancel take effect after the page being downloaded. On start-up every queued or
-  running job becomes paused (never restarted automatically).
-- The spec names no stats screen, so the "removed share" is shown in the Run screen's
-  "Data summary" card and as a column in the Projects list.
-- The spec's Signals screen says "four phrase lists"; there are seven, and all are editable.
-- "Research pack" = threads ticked on the Threads screen (table `pack_items`). Export can
-  build `threads_md/` and `chunks/` from the pack instead of the top N.
-- "Copy for LLM" copies the chosen lens prompt plus the next chunk; the position is kept in
-  the page (it restarts at chunk 1 after a reload).
-- The language chosen on the Signals or Settings screen is the one builds use.
+  running job becomes paused.
+- A queued job reports `queue: {position, jobs_ahead, waiting_for}`; the Run screen shows
+  "Waiting for Download of r/x to finish (position 1 in the queue)".
+- The worker loop catches any error in a turn, marks that job failed with a plain message
+  and the exception text as details, opens a fresh connection and carries on.
+- One server per data folder: an OS file lock on `reddit_miner.lock` (released automatically
+  if the process dies). `reddit-miner ui` prints a clear message and exits with code 1.
+- No stats screen in the spec, so the removed share is on the Run screen and Projects list.
+- The Signals screen edits all seven lists (the spec says four).
+- Export screen: Compact checkbox, "Top comments per thread", and a preview of threads,
+  chunks, total tokens and comments included, from `GET /api/projects/<sub>/export-preview`.
 - Changing the data folder writes `~/.reddit-miner/data_folder.txt` and needs a restart.
-  Order: `REDDIT_MINER_HOME`, then that file, then the current folder. Data is not moved.
 - The server refuses requests whose Host or Origin is not 127.0.0.1/localhost.
-- No web fonts or other outside requests: the font is Inter if installed, else the system UI
-  font. Icons are lucide-react, bundled at build time.
-- UI tests drive an installed Edge (`channel="msedge"`), so no browser download.
 
-## Known limits
+## Real-data results (2026-11-16)
 
+- r/askreddit (7,072 posts, 59,514 comments, 123 threads): compact export = 123 threads in
+  `threads.jsonl` (about 653k tokens), 100 threads in 18 chunks, about 435k tokens, 6,698 of
+  57,340 comments. The same export without compact is 121 chunks and about 2.53M tokens.
+- r/bookkeeping: 74 threads, 6 chunks, about 134k tokens, 49 CSV rows, as before.
+
+## Known limits and things not verified
+
+- Compact still keeps every signal-matching comment, so the highest-ranked threads show far
+  more than N (r/askreddit's top thread: 317 of 4,906). If chunks need to shrink further, a
+  cap on signal matches per thread would be the next step; the user has not asked for it.
+- The comment cap and the new estimate were tested against the recorded data only, not on a
+  new live download.
+- The exe was tested on this development PC, not on a PC without Python. Opening the browser
+  automatically from the exe and a real double-click were not exercised (it was started from
+  a shell with `ui --no-browser`). Windows SmartScreen may warn about an unsigned exe.
 - Not verified live: `--comments all`, the over-2-hours stop on a real huge subreddit, a
   full-size monthly dump, `--lang nl` on real Dutch data.
-- Brand candidates are noisy (acronyms such as CPA, AP). Labelled low confidence.
-- r/Bookkeeping: about 83% of posts are removed in the archive, so few posts become threads.
-- `start.bat` shows a console window while the program runs (Phase 3 would remove that).
+- Brand candidates are noisy. r/Bookkeeping: about 83% of posts are removed in the archive.
 - Build and export jobs cannot be paused (they take seconds).
-- Posts fetched before the `removed_by` column existed have no removal reason; a new fetch
-  of the same window fills it in.
-
-## What is left
-
-- User review of Phase 2 (screenshots in `docs/screenshots/`).
-- Phase 3 (optional, only on the user's go-ahead): package for Windows as a double-click app
-  (PyInstaller + pywebview, or the plain launcher if that fails). Note for whoever does it:
-  `server.serve()` is the entry point; the worker is a thread, so no child process to bundle;
-  `WEB_DIR` and `defaults/` must be included as data files.

@@ -6,20 +6,17 @@ Turn a subreddit's history into research files you can paste or upload into an L
 Free and local. No Reddit login, no API key. Data comes from the community
 [Arctic Shift](https://github.com/ArthurHeitmann/arctic_shift) archive (not from reddit.com),
 or from offline `.zst` dumps. Everything is stored in one SQLite file plus an `exports/` folder.
-
-Status: Phase 1 (engine + CLI) and Phase 2 (local web UI) are built. Phase 3 (Windows
-packaging) is not. Requirements are in `SPEC.md`, working notes in `HANDOFF.md`.
+Requirements are in `SPEC.md`, working notes in `HANDOFF.md`.
 
 ## Install
 
-Needs Python 3.12. Node is not needed (the UI is already built into the package).
+Needs Python 3.12 (without uv: `py -3.12 -m venv .venv`, then `pip install -e ".[dev]"`).
+Node is not needed; the UI is already built into the package.
 
 ```
 uv venv --python 3.12 .venv
 uv pip install --python .venv/Scripts/python.exe -e ".[dev]"
 ```
-
-(Without uv: `py -3.12 -m venv .venv`, activate it, then `pip install -e ".[dev]"`.)
 
 ## Use the web UI
 
@@ -32,11 +29,12 @@ Double-click `start.bat`, or run `.venv\Scripts\reddit-miner ui`. It opens in yo
 | Run | Progress, pause/resume/cancel, log, posts-per-day chart with warnings, removed share. |
 | Threads | Sort, filter, full-text search, read a thread, tick threads into a research pack. |
 | Signals | Edit the phrase lists and language, test them on a sample text. |
-| Export | One button per file format, open the folder, "Copy for LLM" (prompt + next chunk). |
+| Export | Compact option with a size preview, one button per format, "Copy for LLM". |
 | Settings | Requests per second, data folder, language, author-hash salt. |
 
 Runs happen in the background. Closing or reloading the browser does not stop them; if the
-program itself stops, unfinished runs come back as Paused and continue with Resume.
+program itself stops, unfinished runs come back as Paused and continue with Resume. Only one
+reddit-miner can use a data folder at a time; a second start is refused with a message.
 
 ## Use the command line
 
@@ -49,10 +47,10 @@ reddit-miner stats r/Bookkeeping
 
 | Command | What it does |
 |---|---|
-| `fetch r/<sub> (--days N \| --since YYYY-MM-DD [--until YYYY-MM-DD])` | Download posts, then comments. Options: `--min-post-score N`, `--max-posts N` (default 2000), `--comments top-posts\|all`, `--yes`, `--keep-mod-removed`. |
+| `fetch r/<sub> (--days N \| --since YYYY-MM-DD [--until YYYY-MM-DD])` | Download posts, then comments. Options: `--min-post-score N`, `--max-posts N` (default 2000), `--comments top-posts\|all`, `--max-comments-per-post N` (default 1000), `--yes`, `--keep-mod-removed`. |
 | `ingest-dump <path> --subreddit <sub>` | Load Arctic Shift / Watchful1 `.zst` dumps (a file or a folder), streaming. |
 | `build r/<sub> [--lang nl]` | Clean, rebuild comment trees, score threads. |
-| `export r/<sub> [--min-score N] [--top N]` | Write all export files (`--top`, default 100, is for `threads_md/` and `chunks/`). |
+| `export r/<sub> [--min-score N] [--top N] [--compact N]` | Write all export files (`--top`, default 100, is for `threads_md/` and `chunks/`). |
 | `stats r/<sub>` | Counts, coverage, % removed, top phrases, domains, money, brands, title openers. |
 | `ui [--port N] [--no-browser]` | Start the web UI. |
 
@@ -62,10 +60,16 @@ reddit-miner stats r/Bookkeeping
 - Before downloading, it asks the archive how big the window is and shows an estimated run
   time. Over 2 hours it stops and asks for confirmation (`--yes`) or a tighter filter.
 - `top-posts` (default) stores every post, then downloads comments only for the top
-  `--max-posts` posts by upvotes + comment count. Only those become threads. `all` downloads
-  every comment in the window.
-- Polite and resumable: 1 request/sec, retries with backoff, a checkpoint after every page.
-  After a crash or Ctrl+C, run the same command again and it continues. Re-running is safe.
+  `--max-posts` posts by upvotes + comment count, at most `--max-comments-per-post` each (the
+  earliest ones; 0 = no limit). Only those become threads. `all` downloads every comment.
+- The first time estimate is an upper limit. Once the posts are in, it is rebuilt from each
+  post's real comment count and the measured speed, and updated as the run goes.
+- Compact export (`--compact 40`, or the checkbox): per thread the post, the top N comments by
+  score, the OP's replies and comments that matched a signal phrase; a dropped parent shows
+  as `[parent omitted]` and each thread says "Showing 40 of 4,906 comments". It applies to
+  `threads.jsonl`, `threads_md/` and `chunks/`, and is on by default above 20,000 comments.
+- Polite and resumable: 1 request/sec, retries, a checkpoint after every page. After a
+  crash or Ctrl+C, run the same command again and it continues. Re-running is safe.
 - Every fetch ends with a coverage report and warns about days with suspiciously few posts.
   The archive can lag 1 to 3 days; counts for posts younger than ~36 hours are not final.
 - Cleaning: bots (with the replies to them), empty comments and exact duplicates are dropped.
@@ -79,6 +83,11 @@ reddit-miner stats r/Bookkeeping
   threads (kept, never deleted). The breakdown is stored with every thread. Phrase matching
   is a cheap pre-filter; the LLM does the analysis.
 - Brand candidates are a heuristic (capitalised phrases in 3+ threads): low confidence.
+
+## Windows program without Python
+
+`packaging\build.bat` builds `dist\reddit-miner\` with PyInstaller. Copy that folder to any
+Windows PC and double-click `reddit-miner.exe`; its data goes to `Documents\reddit-miner`.
 
 ## Files
 
@@ -105,10 +114,6 @@ Arctic Shift archive, and has no telemetry.
 
 ## Tests and rebuilding the UI
 
-```
-python -m pytest                 # engine, backend and browser tests; never touches the network
-cd frontend && npm install && npm run build && npm test
-```
-
-The browser tests use an installed Edge (`RM_BROWSER_CHANNEL=chrome` for Chrome) and are
-skipped when Playwright is missing. `npm run build` writes into `src/reddit_miner/web/`.
+`python -m pytest` runs the engine, backend and browser tests without touching the network
+(the browser tests use an installed Edge and are skipped when Playwright is missing).
+`cd frontend && npm install && npm run build` rebuilds the UI into `src/reddit_miner/web/`.

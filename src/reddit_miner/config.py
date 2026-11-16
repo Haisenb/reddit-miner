@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import secrets
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -56,7 +57,8 @@ def pointer_file() -> Path:
 
 
 def home_dir() -> Path:
-    """Data folder: REDDIT_MINER_HOME, else the folder chosen in Settings, else the current one."""
+    """Data folder: REDDIT_MINER_HOME, else the folder chosen in Settings, else the current
+    folder (for the packaged .exe: Documents/reddit-miner)."""
     if os.environ.get("REDDIT_MINER_HOME"):
         return Path(os.environ["REDDIT_MINER_HOME"])
     try:
@@ -65,6 +67,8 @@ def home_dir() -> Path:
             return Path(chosen)
     except OSError:
         pass
+    if getattr(sys, "frozen", False):   # the packaged program: a stable place, not the exe folder
+        return Path.home() / "Documents" / "reddit-miner"
     return Path.cwd()
 
 
