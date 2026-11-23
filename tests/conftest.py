@@ -58,6 +58,9 @@ class FakeArcticShift:
                 return httpx.Response(200, json={"data": [
                     {"date": int(params["after"]), "value": self.count_override[kind]}]})
             return httpx.Response(200, json={"data": self.series[kind]})
+        if path == "/api/posts/ids":
+            wanted = set(params["ids"].split(","))
+            return httpx.Response(200, json={"data": [r for r in self.posts if r["id"] in wanted]})
         if int(params.get("after", 1)) <= 0:    # the real API answers exactly this for after=0
             return httpx.Response(400, json={
                 "data": None, "error": "'after' must be a valid date (epoch, ISO, or relative)"})

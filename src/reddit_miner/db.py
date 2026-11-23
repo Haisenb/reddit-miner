@@ -115,6 +115,21 @@ CREATE TABLE IF NOT EXISTS pack_items (   -- threads the user ticked for the res
     PRIMARY KEY (subreddit, thread_id)
 );
 
+CREATE TABLE IF NOT EXISTS thread_posts (   -- thread mode: posts downloaded one at a time
+    post_id TEXT PRIMARY KEY,
+    subreddit TEXT NOT NULL,
+    source_url TEXT,                 -- the address the user pasted
+    phase TEXT NOT NULL,             -- comments | done
+    comments_cursor INTEGER,         -- resume point while phase = comments
+    comments_fetched INTEGER NOT NULL DEFAULT 0,
+    max_comments INTEGER NOT NULL,   -- 0 = no cap
+    capped INTEGER NOT NULL DEFAULT 0,
+    archive_retrieved_utc INTEGER,   -- when the archive saved the post (scores are snapshots)
+    started_at INTEGER NOT NULL,
+    fetched_at INTEGER,              -- when the last complete download finished
+    updated_at INTEGER NOT NULL
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS threads_fts USING fts5(
     thread_id UNINDEXED, subreddit UNINDEXED, title, body, comments
 );

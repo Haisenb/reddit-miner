@@ -34,6 +34,13 @@ def list_projects(conn: sqlite3.Connection) -> list[dict]:
             "comments_mode": r["comments_mode"], "max_posts": r["max_posts"],
             "min_post_score": r["min_post_score"], "pages_fetched": r["pages_fetched"],
             "updated_at": r["updated_at"]}
+    # a subreddit whose only data is posts downloaded in thread mode is not a project
+    for r in conn.execute("SELECT p.subreddit, COUNT(*) AS n FROM posts p JOIN thread_posts t "
+                          "ON t.post_id = p.id WHERE p.comments_fetched_at IS NULL "
+                          "GROUP BY p.subreddit"):
+        item = projects.get(r["subreddit"])
+        if item and item["fetch"] is None and item["threads"] == 0 and item["posts"] == r["n"]:
+            del projects[r["subreddit"]]
     return sorted(projects.values(), key=lambda p: p["subreddit"])
 
 

@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, db, jobs, query
+from . import __version__, db, fetch_thread, jobs, query
 from .api import ApiError, ArcticShiftClient
 from .config import (home_dir, load_config, parse_subreddit, regenerate_salt, set_data_folder,
                      update_config)
@@ -31,6 +31,7 @@ from .fetch import MAX_UNATTENDED_SEC, coverage, dates_to_window, days_to_window
 from .prompts import prompt_lenses
 from .signals import CATEGORIES, Signals, signals_path
 from .stats import compute_stats
+from .thread_url import ThreadUrlError, resolve as resolve_thread_url
 
 HOST = "127.0.0.1"          # never anything else: this app is local-only
 DEFAULT_PORT = 8765
@@ -129,6 +130,11 @@ class JobRequest(FetchRequest):
     top: int = Field(100, ge=1, le=100_000)
     use_pack: bool = False
     compact: Optional[int] = Field(None, ge=0, le=100_000)   # None = automatic, 0 = full
+
+
+class ThreadFetchRequest(BaseModel):
+    url: str
+    max_comments_per_post: int = Field(fetch_thread.DEFAULT_MAX_COMMENTS, ge=0, le=10_000_000)
 
 
 class PackChange(BaseModel):
@@ -447,6 +453,77 @@ def create_app(home: Path | None = None, start_worker: bool = True,
     def pack_change(subreddit: str, body: PackChange):
         with database() as conn:
             return {"thread_ids": query.set_pack(conn, sub_of(subreddit), body.add, body.remove)}
+
+    # ---- thread mode -----------------------------------------------------------------------
+
+    def post_id_of(value: str) -> str:
+        value = (value or "").strip().lower()
+        if not value.isalnum() or len(value) > 16:
+            raise UserError("That is not a Reddit post id.", value, 404)
+        return value
+
+    @app.post("/api/thread/fetch")
+    def thread_fetch_start(body: ThreadFetchRequest):
+        try:
+            ref = resolve_thread_url(body.url)
+        except ThreadUrlError as exc:
+            raise UserError(str(exc), body.url) from None
+        cfg = load_config(home)
+        client = ArcticShiftClient(cfg)
+        try:
+            raw = client.post_by_id(ref.post_id)
+        except ApiError as exc:
+            raise UserError("The Reddit archive (Arctic Shift) did not answer. Try again in a "
+                            "minute.", str(exc), status=502) from None
+        finally:
+            client.close()
+        if raw is None:
+            raise UserError("This post is not in the Arctic Shift archive (yet). Posts younger "
+                            "than about 3 days may still be missing; check the address or try "
+                            "again later.", f"post id {ref.post_id}", 404)
+        sub = str(raw.get("subreddit") or ref.subreddit or "").lower()
+        with database() as conn:
+            running = jobs.active_thread_job(conn, ref.post_id)
+            if running:
+                return {"job": job_view(running), "post_id": ref.post_id, "subreddit": sub,
+                        "title": raw.get("title") or ""}
+            job = jobs.create_job(conn, "thread_fetch", sub, {
+                "post_id": ref.post_id, "url": body.url.strip(),
+                "max_comments_per_post": body.max_comments_per_post})
+        worker.wake()
+        return {"job": job_view(job), "post_id": ref.post_id, "subreddit": sub,
+                "title": raw.get("title") or ""}
+
+    @app.get("/api/thread/{post_id}")
+    def thread_info(post_id: str):
+        post_id = post_id_of(post_id)
+        with database() as conn:
+            info = fetch_thread.summary(conn, post_id)
+            found = jobs.list_thread_jobs(conn, post_id, limit=20)
+        latest_fetch = next((j for j in found if j["kind"] == "thread_fetch"), None)
+        if info is None and latest_fetch is None:
+            raise UserError("That post has not been downloaded yet. Paste its address and press "
+                            "Fetch.", post_id, 404)
+        thread_md = None
+        if info is not None:
+            path = fetch_thread.thread_dir(load_config(home), info["post"]["subreddit"],
+                                           post_id) / "thread.md"
+            thread_md = str(path) if path.is_file() else None
+        return {"post_id": post_id, "info": info, "thread_md": thread_md,
+                "fetch_job": job_view(latest_fetch) if latest_fetch else None,
+                "jobs": [job_view(j) for j in found]}
+
+    @app.get("/api/thread/{post_id}/comments")
+    def thread_comments(post_id: str):
+        post_id = post_id_of(post_id)
+        with database() as conn:
+            if conn.execute("SELECT 1 FROM posts WHERE id=?", (post_id,)).fetchone() is None:
+                raise UserError("That post has not been downloaded yet.", post_id, 404)
+            tree = fetch_thread.load_tree(conn, post_id)
+        return {"post_id": post_id, "comments": [
+            {"id": c["id"], "author": c["author"], "depth": c["depth"], "score": c["score"],
+             "text": c["text"], "placeholder": c["placeholder"], "is_op": c["is_op"],
+             "reply_count": c["reply_count"], "parent": c["parent"]} for c in tree]}
 
     # ---- exports ---------------------------------------------------------------------------
 

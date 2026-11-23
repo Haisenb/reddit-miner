@@ -1,7 +1,8 @@
 """Arctic Shift API client: polite rate limiting and retries with exponential backoff.
 
 Endpoints and parameter names follow github.com/ArthurHeitmann/arctic_shift (api/README.md):
-/api/posts/search, /api/comments/search (subreddit, link_id, after, before, sort, limit) and
+/api/posts/search, /api/comments/search (subreddit, link_id, after, before, sort, limit),
+/api/posts/ids (ids; thread mode) and
 /api/time_series (key=r/<sub>/posts/count, precision, after, before). `after` and `before`
 are both exclusive.
 """
@@ -98,6 +99,11 @@ class ArcticShiftClient:
         params.setdefault("sort", "asc")
         params.setdefault("limit", "auto")  # the largest page the server is willing to give
         return self._get(f"/api/{kind}/search", params)
+
+    def post_by_id(self, post_id: str) -> dict | None:
+        """One post by its id (thread mode), or None when the archive does not have it."""
+        rows = self._get("/api/posts/ids", {"ids": post_id})
+        return next((r for r in rows if r.get("id") == post_id), None)
 
     def count(self, subreddit: str, kind: str, since: int, until: int) -> int:
         """Approximate number of posts/comments in the window, from the daily time series."""

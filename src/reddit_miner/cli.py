@@ -1,4 +1,4 @@
-"""Command line interface: fetch, ingest-dump, build, export, stats."""
+"""Command line interface: fetch, ingest-dump, build, export, stats, thread."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from .dump import ingest_dump as run_ingest
 from .export import run_export
 from .fetch import FetchStopped, run_fetch
 from .stats import compute_stats, format_stats
+from .thread_url import ThreadUrlError
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
                   help="Turn a subreddit's history into LLM-ready research files.")
@@ -169,6 +170,69 @@ def stats(subreddit: str = typer.Argument(..., help="Subreddit, e.g. r/Bookkeepi
             typer.echo(line)
     finally:
         conn.close()
+
+
+thread_app = typer.Typer(no_args_is_help=True,
+                         help="Thread mode: one Reddit post and its comments.")
+app.add_typer(thread_app, name="thread")
+
+
+@thread_app.command("fetch")
+def thread_fetch(
+    url: str = typer.Argument(..., help="The address of one Reddit post."),
+    max_comments_per_post: int = typer.Option(
+        5000, "--max-comments-per-post",
+        help="Download at most this many comments (the earliest ones). 0 = no limit."),
+) -> None:
+    """Download one post and its full comment tree from the Arctic Shift archive."""
+    from . import fetch_thread
+    from .fetch import fmt_ts
+    from .thread_url import resolve
+
+    try:
+        ref = resolve(url)
+    except ThreadUrlError as exc:
+        raise _fail(str(exc)) from None
+    cfg = load_config()
+    conn = db.connect(cfg.db_path)
+    client = ArcticShiftClient(cfg)
+    try:
+        info = fetch_thread.run(conn, cfg, client, ref.post_id,
+                                max_comments=max(max_comments_per_post, 0), source_url=url,
+                                echo=typer.echo)
+        path = fetch_thread.write_thread_md(conn, cfg, ref.post_id)
+    except fetch_thread.ThreadFetchError as exc:
+        raise _fail(str(exc)) from None
+    except ApiError as exc:
+        conn.rollback()
+        raise _fail(f"{exc}\nProgress is saved. Run the same command again to resume.") from None
+    except KeyboardInterrupt:
+        conn.rollback()
+        raise _fail("Interrupted. Progress is saved; run the same command again to resume.") \
+            from None
+    finally:
+        client.close()
+        conn.close()
+    p, s = info["post"], info["stats"]
+    coverage = f" ({s['coverage_pct']:g}% of the archive's count)" \
+        if s["coverage_pct"] is not None else ""
+    typer.echo("")
+    typer.echo(f"{p['title']}")
+    typer.echo(f"  r/{p['subreddit']} | posted {fmt_ts(p['created_utc'])} | {p['score']:,} upvotes")
+    typer.echo(f"  comments: {s['comments_in_archive']:,} in the archive, "
+               f"{s['comments_stored']:,} downloaded{coverage}, {s['comments_kept']:,} after "
+               f"cleaning ({s['placeholders']:,} [deleted parent] placeholders)")
+    typer.echo(f"  tree depth: {s['max_depth']} | top-level comments: {s['top_level']:,} | "
+               f"OP replies: {s['op_replies']:,}")
+    if s["coverage_pct"] is not None and s["coverage_pct"] > 100:
+        typer.echo("  Note: more comments than the archive's count; the archive saved the post "
+                   "(and its count) before the later comments arrived.")
+    if s["capped"]:
+        typer.echo(f"  Note: stopped at the cap of {s['max_comments']:,} comments.")
+    if s["young"]:
+        typer.echo("  Note: the post is less than 3 days old; the archive may be incomplete.")
+    typer.echo("  Upvote counts are snapshots from when the archive saved them.")
+    typer.echo(f"  thread.md: {path}")
 
 
 @app.command()

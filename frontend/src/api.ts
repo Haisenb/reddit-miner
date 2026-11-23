@@ -67,6 +67,7 @@ export interface JobProgress {
   threads_done?: number;
   threads_total?: number;
   eta_sec?: number | null;
+  comments_expected?: number;
 }
 
 export interface LogLine {
@@ -77,7 +78,7 @@ export interface LogLine {
 
 export interface Job {
   id: number;
-  kind: "fetch" | "build" | "export";
+  kind: "fetch" | "build" | "export" | "thread_fetch" | "thread_scan" | "thread_analyze";
   subreddit: string;
   params: Record<string, unknown>;
   status: JobStatus;
@@ -248,4 +249,66 @@ export interface SettingsData {
   salt: string;
   version: string;
   restart_required?: boolean;
+}
+
+// ---- thread mode ----------------------------------------------------------------------------
+
+export interface ThreadPostInfo {
+  post: {
+    id: string;
+    subreddit: string;
+    title: string;
+    body: string;
+    flair: string | null;
+    score: number;
+    num_comments: number;
+    created_utc: number;
+    url: string;
+    link: string | null;
+    author: string | null;
+  };
+  stats: {
+    comments_in_archive: number;
+    comments_stored: number;
+    comments_kept: number;
+    placeholders: number;
+    removed_or_deleted: number;
+    max_depth: number;
+    top_level: number;
+    op_replies: number;
+    coverage_pct: number | null;
+    max_comments: number | null;
+    capped: boolean;
+    complete: boolean;
+    fetched_at: number | null;
+    archive_retrieved_utc: number | null;
+    young: boolean;
+  };
+}
+
+export interface ThreadState {
+  post_id: string;
+  info: ThreadPostInfo | null;
+  thread_md: string | null;
+  fetch_job: Job | null;
+  jobs: Job[];
+}
+
+export interface TreeComment {
+  id: string;
+  author: string | null;
+  depth: number;
+  score: number | null;
+  text: string;
+  placeholder: boolean;
+  is_op: boolean;
+  reply_count: number;
+  parent: string | null;
+}
+
+export interface ThreadFetchStarted {
+  job: Job;
+  post_id: string;
+  subreddit: string;
+  title: string;
 }

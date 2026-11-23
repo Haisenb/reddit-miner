@@ -2,9 +2,11 @@
 
 Working notes so a fresh session can continue. Updated at every milestone.
 The requirements are in `SPEC.md` (a copy of `reddit-miner-fable-prompt.md`) plus the user's
-later instructions, summarised under "Decisions". User-facing documentation is `README.md`.
+later instructions, summarised under "Decisions". Thread mode (AI analysis of one post) is
+specified in `SPEC_THREAD_MODE.md` and built in five phases. User-facing documentation is
+`README.md`.
 
-## Status (2026-11-16)
+## Status (2026-11-23)
 
 | Milestone | State |
 |---|---|
@@ -15,8 +17,10 @@ later instructions, summarised under "Decisions". User-facing documentation is `
 | Queue position text, worker that survives errors, data-folder lock | Done, committed |
 | Proof on real r/askreddit and r/bookkeeping data, new screenshots | Done, committed |
 | Phase 3: Windows build with PyInstaller | Built and smoke-tested; see limits below |
+| Thread mode phase 1: URL parser, thread fetch, CLI, Thread tab step 1 | Done, committed; waiting for the user's go-ahead |
+| Thread mode phases 2-5 (provider layer, scan/label, report, proof) | Not started |
 
-Nothing is in progress. The next step is the user's review.
+Next: thread mode phase 2 (provider layer), after the user's go-ahead.
 
 ## What exists
 
@@ -34,7 +38,16 @@ Nothing is in progress. The next step is the user's review.
   - `web/` the built frontend (committed, so no Node at runtime).
 - `frontend/` React + Vite + TypeScript + Tailwind source (`src/screens/*.tsx`).
 - `packaging/launcher.py`, `packaging/build.bat` the Windows build.
-- `tests/` 137 tests, no network: engine, `test_compact.py`, `test_fetch_cap.py`,
+- Thread mode (phase 1):
+  - `thread_url.py` parses every post address form; `/s/` share links get one HEAD redirect.
+  - `fetch_thread.py` downloads one post and its comments (`run`), resumes from
+    `thread_posts.comments_cursor`, reads the cleaned tree (`load_tree`, adds `is_op`,
+    `reply_count`, `parent`), `summary`, and writes `thread.md`.
+  - `jobs.py` kind `thread_fetch`; server `POST /api/thread/fetch`, `GET /api/thread/<id>`,
+    `GET /api/thread/<id>/comments`; CLI `reddit-miner thread fetch <url>`.
+  - `frontend/src/screens/Thread.tsx` step 1 and a side reader (`ThreadReader`, takes `focus`).
+- `tests/` 194 tests, no network: engine, `test_compact.py`, `test_fetch_cap.py`,
+  `test_thread_url.py`, `test_thread_fetch.py`,
   `test_safety.py`, `test_server.py`, and browser tests in `tests/ui/`.
   `tests/ui/take_screenshots.py` regenerates `docs/screenshots/`.
 - Local data in the project folder (git-ignored): `config.yaml` (salt), `reddit_miner.db`,
@@ -123,12 +136,34 @@ Web UI:
 - Changing the data folder writes `~/.reddit-miner/data_folder.txt` and needs a restart.
 - The server refuses requests whose Host or Origin is not 127.0.0.1/localhost.
 
+Thread mode:
+- The post is fetched with `/api/posts/ids?ids=<id>`, comments with the same time-paged
+  `/api/comments/search?link_id=` as subreddit mode. Default cap 5,000 comments (the earliest).
+- Thread fetch never sets `posts.comments_fetched_at`, so a subreddit build ignores posts that
+  were only fetched in thread mode. Progress is in the new table `thread_posts` (the spec lists
+  three new tables for later phases; this fourth one holds the download state).
+- A subreddit whose only posts came from thread mode is not listed under Projects. Subreddit
+  views (`/api/jobs?subreddit=`, the project's last job, "one active job per subreddit") only
+  look at fetch/build/export jobs; thread jobs are found by `params.post_id`.
+- Before a thread job is queued, the server asks the archive for the post once, so a wrong or
+  missing post fails at once with a plain message, and redd.it links get their subreddit.
+- Duplicates (same author, same text) are found inside the thread only.
+- `thread.md` goes to `exports/<sub>/analyses/<post_id>/thread.md`. Analyses will go to
+  `exports/<sub>/analyses/<post_id>_<analysis_id>/` as the spec says.
+- Reddit comment ids are now up to 13 characters (`19srbpisg6m79`); ids are accepted up to 16.
+- Reddit's `num_comments` is a snapshot, so more comments than counted can be downloaded
+  (example post: 214 of 189). The UI and CLI say so instead of showing 113% coverage.
+- The Thread screen keeps the post in the address: `#/thread?post=<id>`.
+
 ## Real-data results (2026-11-16)
 
 - r/askreddit (7,072 posts, 59,514 comments, 123 threads): compact export = 123 threads in
   `threads.jsonl` (about 653k tokens), 100 threads in 18 chunks, about 435k tokens, 6,698 of
   57,340 comments. The same export without compact is 121 chunks and about 2.53M tokens.
 - r/bookkeeping: 74 threads, 6 chunks, about 134k tokens, 49 CSV rows, as before.
+- Thread mode (2026-11-23), the spec's example post 1xyclzk: 189 comments counted by the
+  archive, 214 downloaded in 3 pages (5.5 s), 214 after cleaning, 0 removed, tree depth 10,
+  41 top-level comments, 3 OP replies. `exports/nootopics/analyses/1xyclzk/thread.md`.
 
 ## Known limits and things not verified
 

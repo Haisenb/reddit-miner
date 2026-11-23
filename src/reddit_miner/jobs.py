@@ -1,6 +1,7 @@
 """Background jobs for the web UI: state in SQLite, work done by one worker thread.
 
-A job is a fetch (optionally followed by a build), a build or an export. The worker calls the
+A job is a fetch (optionally followed by a build), a build or an export; thread mode adds
+thread_fetch (one post and its comments). The worker calls the
 same engine functions as the CLI. Because every state change is written to SQLite, a browser
 that closes or reloads changes nothing, and jobs that were unfinished when the program stopped
 come back as "paused" and resume from the engine's own checkpoints.
@@ -19,9 +20,16 @@ from .build import build as run_build
 from .config import load_config
 from .export import run_export
 from .fetch import DEFAULT_MAX_COMMENTS_PER_POST, FetchInterrupted, FetchStopped, run_fetch
+from .fetch_thread import DEFAULT_MAX_COMMENTS as THREAD_MAX_COMMENTS
+from .fetch_thread import ThreadFetchError
+from .fetch_thread import run as run_thread_fetch
+from .fetch_thread import write_thread_md
 from .query import get_pack
 
 ACTIVE = ("queued", "running")
+SUBREDDIT_KINDS = ("fetch", "build", "export")
+THREAD_KINDS = ("thread_fetch", "thread_scan", "thread_analyze")
+_SUB_KINDS_SQL = "kind IN ('fetch', 'build', 'export')"
 LOG_KEEP = 2000   # log lines kept per job
 
 
@@ -66,9 +74,11 @@ def get_job(conn: sqlite3.Connection, job_id: int) -> dict | None:
 
 
 def list_jobs(conn: sqlite3.Connection, sub: str | None = None, limit: int = 30) -> list[dict]:
+    """Jobs, newest first. For one subreddit only its subreddit-mode jobs (thread-mode jobs
+    are listed per post with list_thread_jobs)."""
     if sub:
-        rows = conn.execute("SELECT * FROM jobs WHERE subreddit=? ORDER BY id DESC LIMIT ?",
-                            (sub, limit)).fetchall()
+        rows = conn.execute(f"SELECT * FROM jobs WHERE subreddit=? AND {_SUB_KINDS_SQL} "
+                            "ORDER BY id DESC LIMIT ?", (sub, limit)).fetchall()
     else:
         rows = conn.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
     found = [_row(r) for r in rows]
@@ -79,8 +89,27 @@ def list_jobs(conn: sqlite3.Connection, sub: str | None = None, limit: int = 30)
 
 def active_job(conn: sqlite3.Connection, sub: str) -> dict | None:
     row = conn.execute("SELECT * FROM jobs WHERE subreddit=? AND status IN ('queued','running') "
-                       "ORDER BY id LIMIT 1", (sub,)).fetchone()
+                       f"AND {_SUB_KINDS_SQL} ORDER BY id LIMIT 1", (sub,)).fetchone()
     return _row(row) if row else None
+
+
+def list_thread_jobs(conn: sqlite3.Connection, post_id: str, limit: int = 30) -> list[dict]:
+    """Thread-mode jobs for one post, newest first."""
+    rows = conn.execute(
+        "SELECT * FROM jobs WHERE kind IN ('thread_fetch', 'thread_scan', 'thread_analyze') "
+        "AND json_extract(params, '$.post_id')=? ORDER BY id DESC LIMIT ?",
+        (post_id, limit)).fetchall()
+    found = [_row(r) for r in rows]
+    for job in found:
+        job["queue"] = queue_info(conn, job)
+    return found
+
+
+def active_thread_job(conn: sqlite3.Connection, post_id: str) -> dict | None:
+    for job in list_thread_jobs(conn, post_id, limit=10):
+        if job["status"] in ACTIVE:
+            return job
+    return None
 
 
 def read_log(conn: sqlite3.Connection, job_id: int, after_id: int = 0, limit: int = 500
@@ -280,6 +309,30 @@ class Worker:
                 log("Building threads")
                 run_build(conn, cfg, sub, cfg.language, log)
                 set_progress({**get_job(conn, job_id)["progress"], "step": "done"})
+            elif job["kind"] == "thread_fetch":
+                log(f"Starting download of post {params['post_id']}")
+                client = ArcticShiftClient(cfg)
+
+                def on_thread_progress(raw: dict) -> None:
+                    set_progress({"step": "thread_fetch", "phase": raw["phase"],
+                                  "percent": round(100 * raw["fraction"], 1),
+                                  "comments_stored": raw["comments_stored"],
+                                  "comments_expected": raw["comments_expected"],
+                                  "pages_fetched": raw["pages_fetched"]})
+
+                try:
+                    info = run_thread_fetch(
+                        conn, cfg, client, params["post_id"],
+                        max_comments=params.get("max_comments_per_post", THREAD_MAX_COMMENTS),
+                        source_url=params.get("url"), echo=log, progress=on_thread_progress,
+                        should_stop=lambda: bool(control()))
+                finally:
+                    client.close()
+                path = write_thread_md(conn, cfg, params["post_id"])
+                log(f"Saved the readable thread to {path}")
+                set_progress({"step": "done", "percent": 100.0,
+                              "comments_stored": info["stats"]["comments_stored"],
+                              "comments_expected": info["stats"]["comments_in_archive"]})
             elif job["kind"] == "build":
                 set_progress({"step": "build", "percent": 0})
                 run_build(conn, cfg, sub, params.get("lang") or cfg.language, log)
@@ -309,6 +362,10 @@ class Worker:
             log(str(exc))
             finish("failed", "This run is larger than 2 hours, or its size could not be "
                              "estimated. Confirm the long run or tighten the filters.", str(exc))
+        except ThreadFetchError as exc:
+            conn.rollback()
+            log(f"Stopped: {exc}")
+            finish("failed", str(exc), None)
         except ApiError as exc:
             conn.rollback()
             log(f"Stopped: {exc}")

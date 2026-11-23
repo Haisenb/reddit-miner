@@ -16,7 +16,10 @@ const STATUS: Record<JobStatus, { label: string; tone: "neutral" | "accent" | "w
   cancelled: { label: "Cancelled", tone: "neutral" },
 };
 
-const KIND: Record<string, string> = { fetch: "Download", build: "Build threads", export: "Export" };
+const KIND: Record<string, string> = {
+  fetch: "Download", build: "Build threads", export: "Export",
+  thread_fetch: "Thread download", thread_scan: "Thread scan", thread_analyze: "Thread analysis",
+};
 const STEP: Record<string, string> = {
   posts: "Downloading posts", comments: "Downloading comments", build: "Building threads",
   export: "Writing export files", done: "Finished",
@@ -26,7 +29,8 @@ const STEP: Record<string, string> = {
 export function waitingText(job: Job): string {
   const ahead = job.queue?.waiting_for;
   if (!ahead) return "Waiting to start";
-  const what = `${KIND[ahead.kind] ?? "job"} of r/${ahead.subreddit}`;
+  const what = ahead.kind.startsWith("thread_") ? `${KIND[ahead.kind]} of a post in r/${ahead.subreddit}`
+    : `${KIND[ahead.kind] ?? "job"} of r/${ahead.subreddit}`;
   return `Waiting for ${what} to finish (position ${job.queue?.position ?? 1} in the queue)`;
 }
 
@@ -37,7 +41,7 @@ export function StatusBadge({ status }: { status: JobStatus }) {
 const isActive = (job: Job | null) => job !== null && (job.status === "queued" || job.status === "running");
 
 /** Follow one job live over server-sent events, with polling as a fallback. */
-function useLiveJob(initial: Job | null, onFinished: () => void) {
+export function useLiveJob(initial: Job | null, onFinished: () => void) {
   const [job, setJob] = useState<Job | null>(initial);
   const [log, setLog] = useState<LogLine[]>([]);
   const finished = useRef(onFinished);

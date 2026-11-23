@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import {
-  Activity, Download, FolderOpen, MessagesSquare, Moon, Settings as SettingsIcon,
+  Activity, Download, FolderOpen, MessageSquareText, MessagesSquare, Moon, Settings as SettingsIcon,
   SlidersHorizontal, Sun,
 } from "lucide-react";
 import { get, type Project } from "./api";
@@ -13,8 +13,9 @@ import { ThreadsScreen } from "./screens/Threads";
 import { SignalsScreen } from "./screens/Signals";
 import { ExportScreen } from "./screens/Export";
 import { SettingsScreen } from "./screens/Settings";
+import { ThreadScreen } from "./screens/Thread";
 
-export type Route = "projects" | "run" | "threads" | "signals" | "export" | "settings";
+export type Route = "projects" | "run" | "threads" | "signals" | "export" | "thread" | "settings";
 
 const NAV: { route: Route; label: string; icon: typeof FolderOpen }[] = [
   { route: "projects", label: "Projects", icon: FolderOpen },
@@ -22,6 +23,7 @@ const NAV: { route: Route; label: string; icon: typeof FolderOpen }[] = [
   { route: "threads", label: "Threads", icon: MessagesSquare },
   { route: "signals", label: "Signals", icon: SlidersHorizontal },
   { route: "export", label: "Export", icon: Download },
+  { route: "thread", label: "Thread", icon: MessageSquareText },
   { route: "settings", label: "Settings", icon: SettingsIcon },
 ];
 
@@ -162,6 +164,7 @@ export default function App() {
             {route === "threads" ? <ThreadsScreen /> : null}
             {route === "signals" ? <SignalsScreen /> : null}
             {route === "export" ? <ExportScreen /> : null}
+            {route === "thread" ? <ThreadScreen /> : null}
             {route === "settings" ? <SettingsScreen /> : null}
           </main>
         </div>
