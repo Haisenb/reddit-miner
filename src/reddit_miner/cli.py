@@ -224,6 +224,16 @@ def thread_fetch(
                f"cleaning ({s['placeholders']:,} [deleted parent] placeholders)")
     typer.echo(f"  tree depth: {s['max_depth']} | top-level comments: {s['top_level']:,} | "
                f"OP replies: {s['op_replies']:,}")
+    if info["media"]:
+        ok = sum(1 for m in info["media"] if m["status"] == "ok")
+        typer.echo(f"  images: {ok} of {len(info['media'])} downloaded")
+        for m in info["media"]:
+            if m["status"] == "ok":
+                detail = f"{m['width']}x{m['height']}, {m['local_path']}"
+            else:
+                detail = m["status_text"]
+            typer.echo(f"    {m['position']}. {m['kind'].replace('_', ' ')}: {detail}"
+                       + (f" - {m['caption']}" if m["caption"] else ""))
     if s["coverage_pct"] is not None and s["coverage_pct"] > 100:
         typer.echo("  Note: more comments than the archive's count; the archive saved the post "
                    "(and its count) before the later comments arrived.")

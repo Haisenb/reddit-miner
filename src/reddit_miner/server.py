@@ -506,12 +506,31 @@ def create_app(home: Path | None = None, start_worker: bool = True,
                             "Fetch.", post_id, 404)
         thread_md = None
         if info is not None:
+            for m in info["media"]:
+                m["src"] = (f"/api/thread/{post_id}/media/{m['position']}"
+                            if m["status"] == "ok" else None)
             path = fetch_thread.thread_dir(load_config(home), info["post"]["subreddit"],
                                            post_id) / "thread.md"
             thread_md = str(path) if path.is_file() else None
         return {"post_id": post_id, "info": info, "thread_md": thread_md,
                 "fetch_job": job_view(latest_fetch) if latest_fetch else None,
                 "jobs": [job_view(j) for j in found]}
+
+    @app.get("/api/thread/{post_id}/media/{position}")
+    def thread_media_file(post_id: str, position: int):
+        post_id = post_id_of(post_id)
+        with database() as conn:
+            row = conn.execute("SELECT local_path, mime FROM thread_media WHERE post_id=? AND "
+                               "position=? AND status='ok'", (post_id, position)).fetchone()
+        cfg = load_config(home)
+        if row is None or not row["local_path"]:
+            raise UserError("That image was not downloaded.", f"{post_id} #{position}", 404)
+        path = (cfg.home / row["local_path"]).resolve()
+        if cfg.exports_dir.resolve() not in path.parents or not path.is_file():
+            raise UserError("That image file is missing. Fetch the post again.",
+                            row["local_path"], 404)
+        return FileResponse(path, media_type=row["mime"] or None,
+                            headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/thread/{post_id}/comments")
     def thread_comments(post_id: str):

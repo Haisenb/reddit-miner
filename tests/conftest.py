@@ -15,7 +15,7 @@ import httpx
 import pytest
 import yaml
 
-from reddit_miner import api, config, db, fetch
+from reddit_miner import api, config, db, fetch, media
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SUB = "bookkeeping"
@@ -97,6 +97,12 @@ def server(monkeypatch):
     monkeypatch.setattr(api, "TRANSPORT", httpx.MockTransport(fake.handler))
     monkeypatch.setattr(api, "_sleep", lambda seconds: None)       # no real waiting in tests
     monkeypatch.setattr(fetch, "ASSUMED_PAGE_SIZE", PAGE_SIZE)
+
+    def no_image_hosts(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"a test tried to download {request.url}")
+
+    monkeypatch.setattr(media, "TRANSPORT", httpx.MockTransport(no_image_hosts))
+    monkeypatch.setattr(media, "_sleep", lambda seconds: None)
     return fake
 
 

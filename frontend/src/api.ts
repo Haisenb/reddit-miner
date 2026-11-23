@@ -68,6 +68,8 @@ export interface JobProgress {
   threads_total?: number;
   eta_sec?: number | null;
   comments_expected?: number;
+  media_done?: number | null;
+  media_total?: number | null;
 }
 
 export interface LogLine {
@@ -253,6 +255,23 @@ export interface SettingsData {
 
 // ---- thread mode ----------------------------------------------------------------------------
 
+export interface ThreadMedia {
+  position: number;
+  kind: "image" | "gallery" | "video_thumbnail" | "preview";
+  url: string;
+  downloaded_from: string | null;
+  local_path: string | null;
+  width: number | null;
+  height: number | null;
+  caption: string | null;
+  mime: string | null;
+  bytes: number | null;
+  status: "ok" | "gone" | "too_large" | "not_image" | "failed" | "skipped";
+  status_text: string;
+  error: string | null;
+  src: string | null;
+}
+
 export interface ThreadPostInfo {
   post: {
     id: string;
@@ -284,6 +303,7 @@ export interface ThreadPostInfo {
     archive_retrieved_utc: number | null;
     young: boolean;
   };
+  media: ThreadMedia[];
 }
 
 export interface ThreadState {

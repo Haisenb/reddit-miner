@@ -48,8 +48,9 @@ availability. So:
 - **Models:** the user enters any model id. For OpenRouter, fetch `GET /api/v1/models` to fill a searchable model
   picker with context length and price. For other providers, the user enters context length and prices per million
   tokens by hand. Store them per model.
-- **Three model slots:** scan, label and synthesize. Each can use a different model. The default is the same model
-  for all three.
+- **Four model slots:** scan, label, synthesize and vision. Each can use a different model. The default is the same
+  model for scan, label and synthesize. Vision is optional and must be a model that accepts images (for OpenRouter,
+  the model list says so); it is only used for posts that have images (see "Post images" below).
 - **Structured output must work on weak models.** Use this ladder:
   1. `response_format` with a JSON schema, if the model supports it (OpenRouter's model list says so).
   2. Otherwise `json_object` mode.
@@ -76,7 +77,9 @@ thread_url.parse(url)          -> subreddit, post_id
   /s/ share links need Reddit to resolve: try one HEAD redirect; if that fails, ask for the full URL in plain words.
 fetch_thread.run(post_id)      -> reuse api.py for the post and its comments; upsert into the existing
                                   posts and comments tables; respect --max-comments-per-post (default 5,000 here)
+media.fetch_media()            -> (phase 1b) detect and download the post's images into thread_media
 clean.assemble_tree()          -> existing tree builder, plus the existing u/name mention scrub
+analysis/vision.py             -> LLM pass 0: one structured description per post image, cached
 analysis/context.py            -> ThreadContext, short ids (p0, c1..cN), token-sized batches
 analysis/scan.py               -> LLM pass 1
 analysis/label.py              -> LLM pass 2 (map), cached
@@ -112,6 +115,43 @@ skipped 3,694 as low value".
 **Exports:** `exports/<sub>/analyses/<post_id>_<analysis_id>/` holds `report.json`, `report.md`, `labels.jsonl`
 and `thread.md` (the readable thread).
 
+## Post images (added in phase 1b, used from phase 3)
+
+Phase 1b downloads the post's images (direct image links, galleries in order with captions, the preview image as a
+fallback, only the thumbnail of a video; at most 10 images of at most 10 MB each, at 1 request per second, no Reddit
+login) to `exports/<sub>/analyses/<post_id>/media/` and records each one in the table `thread_media` (url, local path,
+width, height, caption, status). Images that are gone are recorded with a plain status and skipped.
+
+From phase 3 on:
+- If the post has downloaded images, the scan step first sends them to the **vision** model, once per post, in one
+  call: the images as base64 `data:` URLs in OpenAI-compatible `image_url` content parts (largest images first,
+  within the vision model's context), with the post title, body and each image's caption as text.
+- The vision model returns, per image, a structured description that is validated with pydantic like every other
+  LLM output:
+
+  ```json
+  {"images": [{
+    "position": 1,
+    "shows": "what the image shows, in 1 to 3 sentences",
+    "text_transcribed": "all readable text in the image, transcribed exactly, line by line; empty if none",
+    "items": [{"name": "Memantine", "type": "product|ingredient|brand|other",
+               "dose": "5 mg or null", "price": "$30 or null", "tier": "Tier 1 or null", "note": "or null"}],
+    "uncertain": "anything that could not be read, or null"
+  }]}
+  ```
+- The description is cached in a new table `analysis_media` (post id, image position, image sha256, schema version,
+  model, description json, created) with a unique key on (image sha256, schema version, model). A re-scan, another
+  goal or another analysis of the same post reuses it.
+- Python turns the description into an `IMAGE 1 (from the vision model):` block that is appended to the post text
+  everywhere the post is used: scan, every label batch (it counts toward the post's 2,000-token truncation budget,
+  with the image text kept before the body) and synthesize. So text-only models such as DeepSeek still work.
+  report.md shows the description under the post and says it was produced by the vision model.
+- If the post has images and no vision model is set, the Scan step shows a clear warning ("This post has N
+  image(s). No vision model is set, so the image content will be ignored.") with a link to Settings, and the report's
+  method section repeats it. The analysis still runs.
+- The vision call has its own estimated cost line before Scan, counts toward the budget cap and records actual
+  usage. A vision failure (after the one repair call) is shown as a warning and the analysis continues without it.
+
 ## 1. What goes to the LLM
 
 Internal shape (ThreadContext):
@@ -121,6 +161,8 @@ Internal shape (ThreadContext):
   "post": {"pid": "p0", "reddit_id": "1xyclzk", "subreddit": "NooTopics", "title": "...", "body": "...",
            "flair": "...", "score": 132, "num_comments": 214, "created_utc": 1794000000, "url": "..."},
   "goal": {"option_id": "b", "text": "...", "user_situation": "optional free text"},
+  "images": [{"position": 1, "caption": "...", "description": {"shows": "...", "text_transcribed": "...",
+              "items": []}}],
   "entities": [{"eid": "e1", "name": "Tier 1 stack", "type": "stack", "aliases": ["T1"]}],
   "comments": [{"cid": "c12", "parent": "c3", "depth": 1, "author": "u_ab12cd", "is_op": false,
                 "score": 45, "reply_count": 6, "text": "..."}],
@@ -209,7 +251,8 @@ sections, the goal and the user's situation, never the raw thread.
     "coverage": {"comments_total": 214, "labelled": 190, "skipped_low_value": 24,
                  "labels_dropped_bad_id": 0, "quotes_nulled": 3},
     "archive_snapshot_utc": 1794100000,
-    "models": {"scan": "...", "label": "...", "synthesize": "..."},
+    "models": {"scan": "...", "label": "...", "synthesize": "...", "vision": "... or null"},
+    "images": {"in_post": 1, "described": 1, "ignored_no_vision_model": 0},
     "cost": {"input_tokens": 0, "output_tokens": 0, "usd": 0.0, "estimated": true},
     "schema_version": 1
   },
@@ -288,7 +331,7 @@ Add a **Thread** item in the sidebar, in the existing style, and reuse the exist
 5. **History:** past analyses for the post, with goal, model, date and cost.
 
 Settings gets an **AI provider** section: provider preset, base URL, API key (masked, saved to keyring, "Test
-connection"), the three model slots, prices, context length, parallel batches, default budget cap and the
+connection"), the four model slots (vision optional), prices, context length, parallel batches, default budget cap and the
 low-value-skip toggle.
 
 On the existing **Threads** screen, add an **Analyze with AI** button to the thread reader. It opens the Thread tab
@@ -309,14 +352,19 @@ reddit-miner ai test
 1. **Thread fetch, no AI.** URL parser (table-driven tests for every URL form), fetch into the existing tables,
    CLI `thread fetch`, Thread tab step 1. Proof: fetch the example URL and show its comment count, tree depth and
    `thread.md`.
+   **1b. Post images.** Detect and download the post's images (see "Post images"), show them in the Thread screen
+   and the reader (click to enlarge), list them in `thread.md`. Tests on recorded archive records: a single image
+   post, a gallery, a video post and a removed image.
 2. **Provider layer.**
    - Build presets, keyring storage, the OpenRouter model list, pricing and the JSON ladder.
    - Add a `FakeProvider` for tests, with canned good, malformed, repairable, wrong-id and fake-quote responses.
    - Add the Settings section and `ai test`.
    - No test may touch the network.
 3. **Scan, label, verify, cache.** Add the `awaiting_input` state, batching, budget pause and resume, and cache
-   reuse. Tests cover id and quote verification, missing-id retry, budget stop and resume, and a cache hit on
-   re-run.
+   reuse. Add the vision pass for posts with images (see "Post images"), its cache and the no-vision-model warning.
+   Tests cover id and quote verification, missing-id retry, budget stop and resume, a cache hit on re-run, the
+   image_url content parts, the vision cache, and the image description reaching scan, label and synthesize
+   prompts.
 4. **Aggregate, synthesize, report.** Write unit tests for every formula on a hand-built labelled fixture whose
    expected counts were written by hand. Add Report UI tabs, exports and "Change goal".
 5. **Integration and proof.**

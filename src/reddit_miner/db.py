@@ -130,6 +130,25 @@ CREATE TABLE IF NOT EXISTS thread_posts (   -- thread mode: posts downloaded one
     updated_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS thread_media (   -- thread mode: the post's images
+    post_id TEXT NOT NULL,
+    position INTEGER NOT NULL,       -- 1-based display order (gallery order)
+    kind TEXT NOT NULL,              -- image | gallery | video_thumbnail | preview
+    url TEXT NOT NULL,               -- the largest size (the original when known)
+    fallback_url TEXT,               -- the archive's preview of the same image
+    downloaded_from TEXT,
+    local_path TEXT,                 -- relative to the data folder
+    width INTEGER,
+    height INTEGER,
+    caption TEXT,
+    mime TEXT,
+    bytes INTEGER,
+    status TEXT NOT NULL,            -- ok | gone | too_large | not_image | failed | skipped
+    error TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (post_id, position)
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS threads_fts USING fts5(
     thread_id UNINDEXED, subreddit UNINDEXED, title, body, comments
 );

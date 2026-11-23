@@ -3,8 +3,8 @@
 The post and comments go into the existing posts and comments tables through the same
 normalisation as subreddit mode (author names are hashed on the way in). The post's
 `comments_fetched_at` is left alone, so a subreddit-mode build never picks up a post that was
-only downloaded here. Progress lives in `thread_posts`, so a paused or crashed download resumes
-from the last page.
+only downloaded here. Progress lives in `thread_posts` (phase comments -> media -> done), so a paused or crashed
+download resumes from the last page or the next image. Images are handled in media.py.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from .clean import PLACEHOLDER, assemble_tree, normalise_ws, scrub_mentions
 from .config import Config
 from .db import now_ts, upsert_comments, upsert_posts
 from .fetch import FetchInterrupted, _paginate
+from .media import STATUS_TEXT, fetch_media, list_media
 from .thread_url import canonical_url
 
 DEFAULT_MAX_COMMENTS = 5000       # thread mode's --max-comments-per-post; 0 = no cap
@@ -61,7 +62,7 @@ def run(conn: sqlite3.Connection, cfg: Config, client: ArcticShiftClient, post_i
     now = now_ts()
 
     state = conn.execute("SELECT * FROM thread_posts WHERE post_id=?", (post_id,)).fetchone()
-    resuming = bool(state and state["phase"] == "comments" and
+    resuming = bool(state and state["phase"] in ("comments", "media") and
                     state["max_comments"] == max_comments)
     if resuming:
         echo(f"Resuming the download of {post_id} ({state['comments_fetched']:,} comments so far).")
@@ -109,12 +110,25 @@ def run(conn: sqlite3.Connection, cfg: Config, client: ArcticShiftClient, post_i
             raise FetchInterrupted()
         return bool(max_comments) and counters["fetched"] >= max_comments
 
-    report()
-    _paginate(client, "comments", {"link_id": post_id}, state["comments_cursor"], on_page)
-    capped = bool(max_comments) and counters["fetched"] >= max_comments
-    conn.execute("UPDATE thread_posts SET phase='done', comments_cursor=NULL, capped=?, "
-                 "fetched_at=?, updated_at=? WHERE post_id=?",
-                 (int(capped), now_ts(), now_ts(), post_id))
+    if state["phase"] == "comments":
+        report()
+        _paginate(client, "comments", {"link_id": post_id}, state["comments_cursor"], on_page)
+        capped = bool(max_comments) and counters["fetched"] >= max_comments
+        conn.execute("UPDATE thread_posts SET phase='media', comments_cursor=NULL, capped=?, "
+                     "updated_at=? WHERE post_id=?", (int(capped), now_ts(), post_id))
+        conn.commit()
+
+    def media_progress(done: int, total: int) -> None:
+        if progress:
+            progress({"phase": "media", "comments_stored": counters["fetched"],
+                      "comments_expected": wanted, "pages_fetched": counters["pages"],
+                      "media_done": done, "media_total": total, "fraction": 0.99,
+                      "subreddit": sub, "post_id": post_id})
+
+    fetch_media(conn, cfg, raw, post_id, sub, echo=echo, progress=media_progress,
+                should_stop=should_stop)
+    conn.execute("UPDATE thread_posts SET phase='done', fetched_at=?, updated_at=? "
+                 "WHERE post_id=?", (now_ts(), now_ts(), post_id))
     conn.commit()
     result = summary(conn, post_id)
     echo(f"Done: {result['stats']['comments_stored']:,} comments stored, "
@@ -212,7 +226,18 @@ def summary(conn: sqlite3.Connection, post_id: str, now: int | None = None) -> d
             "archive_retrieved_utc": state["archive_retrieved_utc"] if state else None,
             "young": now - post["created_utc"] < YOUNG_POST_SEC,
         },
+        "media": [media_view(m) for m in list_media(conn, post_id)],
     }
+
+
+MEDIA_FIELDS = ("position", "kind", "url", "downloaded_from", "local_path", "width", "height",
+                "caption", "mime", "bytes", "status", "error")
+
+
+def media_view(row: dict) -> dict:
+    view = {k: row[k] for k in MEDIA_FIELDS}
+    view["status_text"] = STATUS_TEXT.get(row["status"], row["status"])
+    return view
 
 
 # ---- thread.md -----------------------------------------------------------------------------
@@ -247,13 +272,30 @@ def thread_markdown(info: dict, tree: list[dict]) -> str:
         lines.append(f"- Only the first {s['max_comments']:,} comments (by time) were downloaded.")
     if s["young"]:
         lines.append("- This post is less than 3 days old; the archive may be incomplete.")
-    if p["link"]:
+    media = info.get("media") or []
+    if p["link"] and not any(p["link"] in (m["url"], m["downloaded_from"]) for m in media):
         lines.append(f"- Linked content: {p['link']}")
     body = p["body"]
+    empty = "(no text; see the images below)" if media else "(no text: title or link only)"
     lines += ["", "## Post", "",
-              "(the post text was removed or deleted)" if body == "[deleted]"
-              else body or "(no text: title or link only)",
-              "", "## Comments", ""]
+              "(the post text was removed or deleted)" if body == "[deleted]" else body or empty,
+              ""]
+    if media:
+        lines += ["## Images", ""]
+        for m in media:
+            what = {"video_thumbnail": "Video thumbnail (the video itself is not downloaded)",
+                    "preview": "Preview image"}.get(m["kind"], f"Image {m['position']}")
+            caption = f" - {m['caption']}" if m["caption"] else ""
+            if m["status"] == "ok":
+                size = f"{m['width']}x{m['height']}, " if m["width"] and m["height"] else ""
+                name = Path(m["local_path"]).name
+                lines.append(f"{m['position']}. ![{m['caption'] or what}](media/{name}){caption}"
+                             f" ({size}source: {m['downloaded_from']})")
+            else:
+                lines.append(f"{m['position']}. {what}{caption}: {m['status_text']}"
+                             + (f" ({m['error']})" if m["error"] else "") + f". {m['url']}")
+        lines.append("")
+    lines += ["## Comments", ""]
     if not tree:
         lines.append("(no comments)")
     for c in tree:

@@ -318,7 +318,9 @@ class Worker:
                                   "percent": round(100 * raw["fraction"], 1),
                                   "comments_stored": raw["comments_stored"],
                                   "comments_expected": raw["comments_expected"],
-                                  "pages_fetched": raw["pages_fetched"]})
+                                  "pages_fetched": raw["pages_fetched"],
+                                  "media_done": raw.get("media_done"),
+                                  "media_total": raw.get("media_total")})
 
                 try:
                     info = run_thread_fetch(

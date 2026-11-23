@@ -17,7 +17,8 @@ specified in `SPEC_THREAD_MODE.md` and built in five phases. User-facing documen
 | Queue position text, worker that survives errors, data-folder lock | Done, committed |
 | Proof on real r/askreddit and r/bookkeeping data, new screenshots | Done, committed |
 | Phase 3: Windows build with PyInstaller | Built and smoke-tested; see limits below |
-| Thread mode phase 1: URL parser, thread fetch, CLI, Thread tab step 1 | Done, committed; waiting for the user's go-ahead |
+| Thread mode phase 1: URL parser, thread fetch, CLI, Thread tab step 1 | Done, committed |
+| Thread mode phase 1b: post images (detect, download, show, thread.md; vision slot in the spec) | Done, committed; waiting for the user's go-ahead |
 | Thread mode phases 2-5 (provider layer, scan/label, report, proof) | Not started |
 
 Next: thread mode phase 2 (provider layer), after the user's go-ahead.
@@ -46,8 +47,17 @@ Next: thread mode phase 2 (provider layer), after the user's go-ahead.
   - `jobs.py` kind `thread_fetch`; server `POST /api/thread/fetch`, `GET /api/thread/<id>`,
     `GET /api/thread/<id>/comments`; CLI `reddit-miner thread fetch <url>`.
   - `frontend/src/screens/Thread.tsx` step 1 and a side reader (`ThreadReader`, takes `focus`).
-- `tests/` 194 tests, no network: engine, `test_compact.py`, `test_fetch_cap.py`,
-  `test_thread_url.py`, `test_thread_fetch.py`,
+- Thread mode (phase 1b, post images):
+  - `media.py`: `detect(raw)` (gallery, video thumbnail, direct image, preview fallback,
+    crosspost parent), `fetch_media` (polite downloads, limits, statuses), `image_size`
+    (reads PNG/JPEG/GIF/WebP headers; no imaging library). New table `thread_media`.
+  - `GET /api/thread/<id>/media/<position>` serves a downloaded image.
+  - `frontend/src/screens/ThreadMedia.tsx`: thumbnails and the click-to-enlarge viewer.
+  - `tests/fixtures/arctic_media_posts.json`: real archive records (authors replaced) for
+    1xyclzk (image), 1y1u2t0 and 100ffon (galleries, 100ffon with captions), 1y34c2q (video),
+    1u4l9e (imgur image that is now removed).
+- `tests/` 208 tests, no network: engine, `test_compact.py`, `test_fetch_cap.py`,
+  `test_thread_url.py`, `test_thread_fetch.py`, `test_thread_media.py`,
   `test_safety.py`, `test_server.py`, and browser tests in `tests/ui/`.
   `tests/ui/take_screenshots.py` regenerates `docs/screenshots/`.
 - Local data in the project folder (git-ignored): `config.yaml` (salt), `reddit_miner.db`,
@@ -154,6 +164,21 @@ Thread mode:
 - Reddit's `num_comments` is a snapshot, so more comments than counted can be downloaded
   (example post: 214 of 189). The UI and CLI say so instead of showing 113% coverage.
 - The Thread screen keeps the post in the address: `#/thread?post=<id>`.
+- Images (phase 1b): the download goes comments -> media -> done (`thread_posts.phase`), so a
+  pause during images resumes without downloading the comments again. The largest size is the
+  original (`i.redd.it/<media id>.<ext>` for galleries, the post URL for direct images); the
+  archive's preview URL is tried when the original fails. Max 10 images (the rest are
+  recorded as `skipped`), max 10 MB each, at `rate_limit_per_sec` (default 1/s), plain
+  User-Agent, no login. A redirect to imgur's `removed.png` or HTTP 403/404/410 = `gone`.
+  `http://` imgur and redd.it links are upgraded to https. Files go to
+  `exports/<sub>/analyses/<post_id>/media/NN_<media id or "image">.<ext>`; `local_path` is
+  stored relative to the data folder. An already downloaded image with the same URL is not
+  downloaded again. Videos: only the preview image, never the video.
+- `tests/conftest.py`'s `server` fixture makes every image download fail loudly unless a test
+  installs its own fake image host, so no test can reach the network.
+- SPEC_THREAD_MODE.md now has a fourth model slot "vision" and a "Post images" section for
+  phase 3 (one cached structured description per image, appended to the post text for scan,
+  label and synthesize; a clear warning when no vision model is set).
 
 ## Real-data results (2026-11-16)
 
@@ -164,6 +189,10 @@ Thread mode:
 - Thread mode (2026-11-23), the spec's example post 1xyclzk: 189 comments counted by the
   archive, 214 downloaded in 3 pages (5.5 s), 214 after cleaning, 0 removed, tree depth 10,
   41 top-level comments, 3 OP replies. `exports/nootopics/analyses/1xyclzk/thread.md`.
+  Phase 1b: its image (a tier list of nootropics, S to D) downloaded at full size,
+  1784x1222, 1.1 MB, from i.redd.it. Also live: 100ffon, 7 of 7 gallery images with
+  captions; 1u4l9e, the imgur image reported as removed. Screenshots in
+  `docs/screenshots/thread/1b-*.jpg`.
 
 ## Known limits and things not verified
 

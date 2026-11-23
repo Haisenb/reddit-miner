@@ -12,6 +12,7 @@ import {
   Page, Stat, useLoad,
 } from "../ui";
 import { StatusBadge, useLiveJob, waitingText } from "./Run";
+import { MediaGallery } from "./ThreadMedia";
 
 /** The post shown on this screen lives in the address: #/thread?post=<id>. */
 function readPostParam(): string | null {
@@ -116,6 +117,7 @@ function FetchProgress({ job, onChanged }: { job: Job; onChanged: () => void }) 
   const stopping = job.status === "running" && job.control !== null;
   const step = job.status === "queued" ? waitingText(job)
     : stopping ? (job.control === "cancel" ? "Cancelling after the current page" : "Pausing after the current page")
+    : job.status === "running" && p.phase === "media" ? `Downloading images (${num(p.media_done)} of ${num(p.media_total)})`
     : job.status === "running" ? "Downloading comments"
     : job.status === "done" ? "Finished"
     : job.status === "paused" ? "Paused"
@@ -192,6 +194,15 @@ function PostSummary({ info, threadMd, narrow, onRead }: {
           </div>
         </div>
 
+        {info.media.length > 0 ? (
+          <section aria-label="Images" className="flex flex-col gap-2">
+            <h3 className="text-[12px] font-semibold uppercase tracking-wide text-faint">
+              {info.media.length === 1 ? "Image" : `Images (${num(info.media.filter((m) => m.src !== null).length)} of ${num(info.media.length)} downloaded)`}
+            </h3>
+            <MediaGallery media={info.media} />
+          </section>
+        ) : null}
+
         <div className={cx("grid grid-cols-2 gap-3", !narrow && "md:grid-cols-4")}>
           <Stat label="In the archive" value={num(s.comments_in_archive)} note="comments, as counted by Reddit" />
           <Stat label="Downloaded" value={num(s.comments_stored)} note={s.coverage_pct === null ? "no comment count to compare"
@@ -253,9 +264,10 @@ export function ThreadReader({ info, focus, onClose }: { info: ThreadPostInfo; f
           <section aria-label="Post">
             <h3 className="mb-1.5 text-[12px] font-semibold uppercase tracking-wide text-faint">Post</h3>
             {p.body === "[deleted]" ? <p className="text-sm italic text-faint">The post text was removed or deleted on Reddit.</p>
-              : p.body === "" ? <p className="text-sm italic text-faint">This post has no text (title or link only).</p>
+              : p.body === "" ? <p className="text-sm italic text-faint">{info.media.length > 0 ? "This post has no text, only the image(s) below." : "This post has no text (title or link only)."}</p>
               : <p className="whitespace-pre-wrap break-words text-sm leading-6 text-ink">{p.body}</p>}
-            {p.link ? (
+            {info.media.length > 0 ? <div className="mt-3"><MediaGallery media={info.media} layout="column" /></div> : null}
+            {p.link && info.media.length === 0 ? (
               <a href={p.link} target="_blank" rel="noreferrer noopener" className="mt-1.5 inline-flex items-center gap-1 break-all text-[13px] text-accent-ink underline underline-offset-2">
                 Linked content <ExternalLink size={12} aria-hidden="true" />
               </a>
