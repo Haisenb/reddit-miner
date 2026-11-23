@@ -14,6 +14,7 @@ const STATUS: Record<JobStatus, { label: string; tone: "neutral" | "accent" | "w
   done: { label: "Finished", tone: "neutral" },
   failed: { label: "Stopped with an error", tone: "danger" },
   cancelled: { label: "Cancelled", tone: "neutral" },
+  awaiting_input: { label: "Waiting for your choice", tone: "accent" },
 };
 
 const KIND: Record<string, string> = {

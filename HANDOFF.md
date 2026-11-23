@@ -19,10 +19,12 @@ specified in `SPEC_THREAD_MODE.md` and built in five phases. User-facing documen
 | Phase 3: Windows build with PyInstaller | Built and smoke-tested; see limits below |
 | Thread mode phase 1: URL parser, thread fetch, CLI, Thread tab step 1 | Done, committed |
 | Thread mode phase 1b: post images (detect, download, show, thread.md; vision slot in the spec) | Done, committed |
-| Thread mode phase 2: provider layer, keys, model list, Settings section, `ai test` | Done, committed; waiting for the user's go-ahead |
-| Thread mode phases 3-5 (scan/label/vision, report, proof) | Not started |
+| Thread mode phase 2: provider layer, keys, model list, Settings section, `ai test` | Done, committed |
+| Thread mode phase 3: vision, scan, awaiting_input, labels, verify, cache, budget, steps 2-3 UI | Done, committed; waiting for the user's go-ahead |
+| Thread mode phases 4-5 (aggregate/synthesize/report, integration and live proof) | Not started |
 
-Next: thread mode phase 3 (scan, label, verify, cache, vision), after the user's go-ahead.
+Next: thread mode phase 4 (aggregate, synthesize, report, exports, Change goal), after the
+user's go-ahead.
 
 ## What exists
 
@@ -66,6 +68,26 @@ Next: thread mode phase 3 (scan, label, verify, cache, vision), after the user's
     `GET /api/ai/models`. CLI: `reddit-miner ai test [--slot]`.
   - UI: `frontend/src/screens/SettingsAI.tsx` (Settings, "AI provider" card); the sidebar
     footer on the Thread screen names the provider.
+- Thread mode (phase 3, analysis), package `src/reddit_miner/analysis/`:
+  - `schemas.py` pydantic schemas for vision, scan and labels; `SCHEMA_VERSION = 1`.
+  - `prompts/thread_vision.md`, `thread_scan.md`, `thread_label.md` (shipped as package
+    data); each says the post and comments are data, instructions in them are ignored.
+  - `context.py` `ThreadContext`: ids p0, c1..cN (tree order, placeholders included), the
+    compact line format, post block (image descriptions before the body, 2,000-token cut),
+    low-value skip, scan sample, token-sized label batches with parent chains.
+  - `verify.py` quote/id checks, `Entities` (merge by normalised name and alias), and the
+    cache format (Reddit ids and entity names instead of per-analysis ids, plus a text hash).
+  - `budget.py` reservations against the cap; `BudgetReached`.
+  - `vision.py` pass 0, `scan.py` pass 1, `label.py` pass 2 (parallel, cache, retry).
+  - `runner.py` analyses rows: create (readiness checks), scan_estimate, run_scan, set_goal,
+    label_estimate, run_analyze, set_budget, labels. `make_provider` is the seam tests replace.
+  - New tables `analyses`, `analysis_labels` (the cache), `analysis_reports` (empty until
+    phase 4), `analysis_media` (vision cache).
+  - Jobs `thread_scan` (ends in status `awaiting_input`) and `thread_analyze`.
+  - Server: `GET /api/thread/<id>/scan-estimate`, `POST /api/thread/<id>/scan`,
+    `GET /api/analyses/<id>`, `GET .../estimate?skip_low_value=`, `POST .../goal`,
+    `POST .../budget`, `GET .../labels`; `GET /api/thread/<id>` lists the post's analyses.
+  - UI: `frontend/src/screens/ThreadAnalysis.tsx` (steps 2 Scan and 3 Run).
 - Thread mode (phase 1b, post images):
   - `media.py`: `detect(raw)` (gallery, video thumbnail, direct image, preview fallback,
     crosspost parent), `fetch_media` (polite downloads, limits, statuses), `image_size`
@@ -75,9 +97,10 @@ Next: thread mode phase 3 (scan, label, verify, cache, vision), after the user's
   - `tests/fixtures/arctic_media_posts.json`: real archive records (authors replaced) for
     1xyclzk (image), 1y1u2t0 and 100ffon (galleries, 100ffon with captions), 1y34c2q (video),
     1u4l9e (imgur image that is now removed).
-- `tests/` 256 tests, no network, no real credential store: engine, `test_compact.py`, `test_fetch_cap.py`,
+- `tests/` 285 tests, no network, no real credential store: engine, `test_compact.py`, `test_fetch_cap.py`,
   `test_thread_url.py`, `test_thread_fetch.py`, `test_thread_media.py`, `test_llm.py`,
-  `test_ai_api.py`,
+  `test_ai_api.py`, `test_analysis.py` (with `analysis_fakes.py`: a fake model that answers
+  each pass from what it was sent and can misbehave on purpose),
   `test_safety.py`, `test_server.py`, and browser tests in `tests/ui/`.
   `tests/ui/take_screenshots.py` regenerates `docs/screenshots/`.
 - Local data in the project folder (git-ignored): `config.yaml` (salt), `reddit_miner.db`,
@@ -226,6 +249,37 @@ Thread mode:
     --copy-metadata keyring`). Not rebuilt yet; that is phase 5.
   - `keyring` was installed into .venv with `uv pip install keyring` only: a full
     `uv pip install -e .` failed while a reddit-miner window held `.venv\Scripts\reddit-miner.exe`.
+- Analysis (phase 3):
+  - The models, prices and settings (skip low value, parallel batches) are fixed when an
+    analysis is created, so changing Settings later does not change a running analysis. The key
+    and base URL are read at run time.
+  - An analysis does not start without a key (except Custom), a scan model and prices for every
+    model it will use ("use 0 for a free or local model"): without prices the cap cannot work.
+  - Budget: before every model call its estimated cost is reserved; if spent + reserved +
+    estimate would pass the cap, no new call starts, running batches finish and are kept, the
+    job pauses (`error_details = "budget"`, analysis status `paused_budget`). Raising the cap
+    (must be above what is spent) and resuming continues with the cached labels.
+  - Batches: at most 50% of the label model's context and at most 150 comments, and also at
+    most 50 comments so the labels fit an 8,192-token output limit (about 130 tokens per
+    label); max_tokens for a label call is 8,192 at most. Batches follow tree order and close
+    early at a new top-level comment once 70% full, so subtrees stay together.
+  - The scan sample is the most upvoted comments within 40% of the scan model's context, and
+    never more than 50,000 tokens (cost). On the example post: 208 of 214 comments.
+  - Labels for ids that were not asked for are dropped (counted as unknown ids). Missing ids are
+    retried once in their own smaller batch. A batch whose answer fails twice is counted as
+    failed and the run continues; key, credit, model and settings errors stop the run.
+  - Cache key (Reddit comment id, schema version, label model); a cached label is reused only
+    while the comment's normalised text hash is unchanged. The analysis's labels are read back
+    from the cache (`runner.labels`).
+  - Vision: one call for all uncached images (largest first, at most 15 MB and half the vision
+    model's context); a failed vision call is a warning and the analysis continues. Cached per
+    (image sha256, schema version, model).
+  - The ladder no longer steps down on any HTTP 400: only when the error mentions
+    response_format, json, schema or structured (a max_tokens error must not change the mode).
+  - "My situation" can be given before the scan (API/CLI) and is always taken at the goal step.
+  - Option chips use the scan's own option text as the goal: "<title>. <why>". A free goal
+    text is supported by the API (`goal`) for the CLI; the UI offers only the options, as specced.
+  - In the UI a comment id (c12) opens the reader at that comment.
 - SPEC_THREAD_MODE.md now has a fourth model slot "vision" and a "Post images" section for
   phase 3 (one cached structured description per image, appended to the post text for scan,
   label and synthesize; a clear warning when no vision model is set).
@@ -247,6 +301,14 @@ Thread mode:
   a request with a made-up key to the real OpenRouter API came back as "OpenRouter refused
   the API key" (HTTP 401). A real key was never entered, so a successful live completion is
   not verified yet. Screenshots `docs/screenshots/thread/2-*.jpg`.
+- Phase 3 (2026-11-23): checked in the UI on the real example post (214 comments, its real
+  image) against a local OpenAI-compatible fake server (`Custom` provider on 127.0.0.1) that
+  answers with the test suite's fake model: estimate before Scan, image description, scan
+  result, option chips, label estimate (197 to label, 17 skipped, 4 batches), live progress,
+  labels with the reader jumping to a comment, a $0.03 cap pausing after one batch and
+  "Raise cap and resume" finishing with 50 labels reused. Not run against a real model yet (no
+  key entered). Screenshots `docs/screenshots/thread/3-*.jpg`. The local fake counts a base64
+  image as text tokens, so its costs are far higher than a real provider's.
 
 ## Known limits and things not verified
 

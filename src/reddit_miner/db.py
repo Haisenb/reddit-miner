@@ -149,6 +149,51 @@ CREATE TABLE IF NOT EXISTS thread_media (   -- thread mode: the post's images
     PRIMARY KEY (post_id, position)
 );
 
+CREATE TABLE IF NOT EXISTS analyses (       -- thread mode: one AI analysis of one post
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    goal TEXT,                       -- json: option_id, text, user_situation
+    models TEXT NOT NULL,            -- json: scan, label, synthesize, vision, provider
+    status TEXT NOT NULL,            -- scanning | awaiting_input | labelling | paused_budget |
+                                     -- labelled | synthesizing | done | failed | cancelled
+    budget REAL NOT NULL,            -- USD cap for this analysis
+    cost TEXT NOT NULL,              -- json: totals and per step
+    scan TEXT,                       -- json: the verified scan result
+    entities TEXT,                   -- json: scan entities plus those merged while labelling
+    settings TEXT,                   -- json: skip_low_value, parallel_batches
+    coverage TEXT,                   -- json: labelled, skipped, dropped, nulled ...
+    warnings TEXT,                   -- json list of plain-language warnings
+    updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_analyses_post ON analyses(post_id, id);
+
+CREATE TABLE IF NOT EXISTS analysis_labels (  -- label cache: independent of the user's goal
+    comment_id TEXT NOT NULL,        -- the Reddit comment id
+    schema_version INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    label TEXT NOT NULL,             -- json, entity names instead of per-analysis ids
+    created INTEGER NOT NULL,
+    UNIQUE (comment_id, schema_version, model)
+);
+
+CREATE TABLE IF NOT EXISTS analysis_reports (
+    analysis_id INTEGER NOT NULL,
+    report TEXT NOT NULL,            -- json
+    created INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS analysis_media (   -- vision cache: one description per image
+    post_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    image_sha256 TEXT NOT NULL,
+    schema_version INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    description TEXT NOT NULL,       -- json
+    created INTEGER NOT NULL,
+    UNIQUE (image_sha256, schema_version, model)
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS threads_fts USING fts5(
     thread_id UNINDEXED, subreddit UNINDEXED, title, body, comments
 );

@@ -56,7 +56,7 @@ export function toApiError(cause: unknown): ApiError {
 
 // ---- types ----------------------------------------------------------------------------------
 
-export type JobStatus = "queued" | "running" | "paused" | "done" | "failed" | "cancelled";
+export type JobStatus = "queued" | "running" | "paused" | "done" | "failed" | "cancelled" | "awaiting_input";
 
 export interface JobProgress {
   step?: string;
@@ -71,6 +71,14 @@ export interface JobProgress {
   comments_expected?: number;
   media_done?: number | null;
   media_total?: number | null;
+  batches_done?: number;
+  batches_total?: number;
+  labels?: number;
+  to_label?: number;
+  cached?: number;
+  usd?: number;
+  budget?: number;
+  analysis_id?: number;
 }
 
 export interface LogLine {
@@ -313,6 +321,7 @@ export interface ThreadState {
   thread_md: string | null;
   fetch_job: Job | null;
   jobs: Job[];
+  analyses: Analysis[];
 }
 
 export interface TreeComment {
@@ -398,4 +407,130 @@ export interface AITestResult {
   note: string | null;
   seconds: number;
   usage: { input_tokens: number; output_tokens: number; usd: number | null; estimated: boolean };
+}
+
+// ---- thread mode: analyses -----------------------------------------------------------------
+
+export interface AnalysisModels {
+  provider: string;
+  provider_label: string;
+  scan: string | null;
+  label: string | null;
+  synthesize: string | null;
+  vision: string | null;
+  info: Record<string, AIModelInfo>;
+}
+
+export interface ScanFound {
+  present: boolean;
+  approx_comments: number;
+  approx_count: number | null;
+  example_cids: string[];
+}
+
+export interface ScanOption {
+  id: string;
+  title: string;
+  why: string;
+  evidence_cids: string[];
+}
+
+export interface ScanResultView {
+  post_summary: string;
+  post_main_claim: string;
+  entities: { eid: string; name: string; type: string; aliases: string[] }[];
+  found: Record<string, ScanFound>;
+  options: ScanOption[];
+  clarifying_question: string;
+  default_option: string;
+  comments_sent: number;
+  images_described: number;
+}
+
+export interface AnalysisCost {
+  input_tokens: number;
+  output_tokens: number;
+  usd: number;
+  estimated: boolean;
+  calls: number;
+  by_step: Record<string, number>;
+}
+
+export interface AnalysisCoverage {
+  comments_total: number;
+  to_label: number;
+  labelled: number;
+  from_cache: number;
+  skipped_low_value: number;
+  labels_dropped_bad_id: number;
+  quotes_nulled: number;
+  retried_missing: number;
+  still_missing: number;
+  failed_batches: number;
+  unlabelled: number;
+}
+
+export interface Analysis {
+  id: number;
+  post_id: string;
+  created: number;
+  updated: number;
+  status: string;
+  budget: number;
+  goal: { option_id: string | null; text: string | null; user_situation: string | null };
+  models: AnalysisModels;
+  cost: AnalysisCost;
+  scan: ScanResultView | null;
+  entities: { eid: string; name: string; type: string; aliases: string[] }[] | null;
+  settings: { skip_low_value: boolean; parallel_batches: number };
+  coverage: AnalysisCoverage | null;
+  warnings: string[];
+  scan_job: Job | null;
+  analyze_job: Job | null;
+  job: Job | null;
+}
+
+export interface StepEstimate {
+  input_tokens: number;
+  output_tokens: number;
+  usd: number | null;
+}
+
+export interface ScanEstimate {
+  models: AnalysisModels;
+  problem: string | null;
+  warnings: string[];
+  vision: (StepEstimate & { images: number; cached: number }) | null;
+  scan: (StepEstimate & { comments_sent: number }) | null;
+  usd: number | null;
+  budget: number;
+}
+
+export interface LabelEstimate extends StepEstimate {
+  model: string;
+  to_label: number;
+  cached: number;
+  skipped_low_value: number;
+  new: number;
+  batches: number;
+  spent: number;
+  budget: number;
+  skip_low_value: boolean;
+}
+
+export interface LabelView {
+  cid: string;
+  comment_id: string;
+  score: number | null;
+  author: string | null;
+  is_op: boolean;
+  relevance: string;
+  evidence_type: string;
+  claim: string;
+  stances: { eid: string; position: string }[];
+  outcome: { type: string; eid: string | null; reason: string | null; duration: string | null };
+  conditions: { name: string; role: string }[];
+  reply_relation: { to: string | null; type: string };
+  sentiment: number;
+  quote: string | null;
 }

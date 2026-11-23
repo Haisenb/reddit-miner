@@ -222,8 +222,10 @@ class OpenAICompatibleProvider(Provider):
                 break
             except LLMError as exc:
                 rung = LADDER.index(mode) if mode in LADDER else len(LADDER) - 1
-                rejected = exc.kind == "server" and exc.details and (
-                    exc.details.startswith("HTTP 400") or exc.details.startswith("HTTP 422"))
+                details = (exc.details or "").lower()
+                rejected = exc.kind == "server" and details.startswith(("http 400", "http 422")) \
+                    and any(w in details for w in ("response_format", "json", "schema",
+                                                   "structured"))
                 if rejected and rung < len(LADDER) - 1:
                     mode = LADDER[rung + 1]          # this model does not take that format
                     with self._lock:

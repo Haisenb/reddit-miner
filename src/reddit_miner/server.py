@@ -31,6 +31,7 @@ from .fetch import MAX_UNATTENDED_SEC, coverage, dates_to_window, days_to_window
 from .prompts import prompt_lenses
 from .signals import CATEGORIES, Signals, signals_path
 from .stats import compute_stats
+from .analysis import runner as analysis
 from .llm import keys as ai_keys
 from .llm import pricing as ai_pricing
 from .llm import service as ai_service
@@ -155,6 +156,22 @@ class AISettingsBody(BaseModel):
 class AIKeyBody(BaseModel):
     provider: str
     key: str
+
+
+class ScanBody(BaseModel):
+    situation: Optional[str] = Field(None, max_length=4000)
+    budget_usd: Optional[float] = Field(None, gt=0, le=100)
+
+
+class GoalBody(BaseModel):
+    option_id: Optional[str] = None
+    goal: Optional[str] = Field(None, max_length=2000)
+    situation: Optional[str] = Field(None, max_length=4000)
+    skip_low_value: Optional[bool] = None
+
+
+class BudgetBody(BaseModel):
+    budget_usd: float = Field(..., gt=0, le=100)
 
 
 class AITestBody(BaseModel):
@@ -536,9 +553,115 @@ def create_app(home: Path | None = None, start_worker: bool = True,
             path = fetch_thread.thread_dir(load_config(home), info["post"]["subreddit"],
                                            post_id) / "thread.md"
             thread_md = str(path) if path.is_file() else None
+        with database() as conn:
+            past = [analysis_view(conn, a) for a in analysis.list_for_post(conn, post_id)]
         return {"post_id": post_id, "info": info, "thread_md": thread_md,
                 "fetch_job": job_view(latest_fetch) if latest_fetch else None,
-                "jobs": [job_view(j) for j in found]}
+                "jobs": [job_view(j) for j in found], "analyses": past}
+
+    # ---- thread mode: analyses ------------------------------------------------------------
+
+    def analysis_view(conn: sqlite3.Connection, a: dict) -> dict:
+        found = jobs.analysis_jobs(conn, a["id"])
+        scan_job = next((j for j in found if j["kind"] == "thread_scan"), None)
+        analyze_job = next((j for j in found if j["kind"] == "thread_analyze"), None)
+        latest = found[0] if found else None
+        return {**a, "scan_job": job_view(scan_job) if scan_job else None,
+                "analyze_job": job_view(analyze_job) if analyze_job else None,
+                "job": job_view(latest) if latest else None}
+
+    def load_analysis(conn: sqlite3.Connection, analysis_id: int) -> dict:
+        a = analysis.get(conn, analysis_id)
+        if a is None:
+            raise UserError("That analysis does not exist.", str(analysis_id), 404)
+        return a
+
+    def analysis_error(exc: Exception) -> UserError:
+        if isinstance(exc, analysis.AnalysisError):
+            return UserError(exc.message, exc.details)
+        return UserError(str(exc))
+
+    @app.get("/api/thread/{post_id}/scan-estimate")
+    def thread_scan_estimate(post_id: str, situation: str = ""):
+        post_id = post_id_of(post_id)
+        with database() as conn:
+            return analysis.scan_estimate(conn, home, post_id, situation or None)
+
+    @app.post("/api/thread/{post_id}/scan")
+    def thread_scan_start(post_id: str, body: ScanBody):
+        post_id = post_id_of(post_id)
+        with database() as conn:
+            busy = jobs.active_thread_job(conn, post_id)
+            if busy:
+                raise UserError("This post already has a job in progress. Wait for it to "
+                                "finish, or pause or cancel it first.", f"job {busy['id']}", 409)
+            try:
+                a = analysis.create(conn, home, post_id, budget=body.budget_usd,
+                                    situation=body.situation)
+            except analysis.AnalysisError as exc:
+                raise analysis_error(exc) from None
+            sub = conn.execute("SELECT subreddit FROM posts WHERE id=?",
+                               (post_id,)).fetchone()["subreddit"]
+            jobs.create_job(conn, "thread_scan", sub, {"post_id": post_id,
+                                                       "analysis_id": a["id"]})
+            view = analysis_view(conn, a)
+        worker.wake()
+        return view
+
+    @app.get("/api/analyses/{analysis_id}")
+    def analysis_detail(analysis_id: int):
+        with database() as conn:
+            return analysis_view(conn, load_analysis(conn, analysis_id))
+
+    @app.get("/api/analyses/{analysis_id}/estimate")
+    def analysis_estimate(analysis_id: int, skip_low_value: Optional[bool] = None):
+        with database() as conn:
+            load_analysis(conn, analysis_id)
+            try:
+                return analysis.label_estimate(conn, home, analysis_id, skip_low_value)
+            except analysis.AnalysisError as exc:
+                raise analysis_error(exc) from None
+
+    @app.post("/api/analyses/{analysis_id}/goal")
+    def analysis_goal(analysis_id: int, body: GoalBody):
+        with database() as conn:
+            a = load_analysis(conn, analysis_id)
+            if jobs.active_thread_job(conn, a["post_id"]):
+                raise UserError("This post already has a job in progress.", None, 409)
+            try:
+                a = analysis.set_goal(conn, analysis_id, option_id=body.option_id,
+                                      text=body.goal, situation=body.situation,
+                                      skip_low_value=body.skip_low_value)
+            except analysis.AnalysisError as exc:
+                raise analysis_error(exc) from None
+            now = db.now_ts()
+            conn.execute("UPDATE jobs SET status='done', finished_at=?, updated_at=? WHERE "
+                         "kind='thread_scan' AND status='awaiting_input' AND "
+                         "json_extract(params, '$.analysis_id')=?", (now, now, analysis_id))
+            conn.commit()
+            sub = conn.execute("SELECT subreddit FROM posts WHERE id=?",
+                               (a["post_id"],)).fetchone()["subreddit"]
+            jobs.create_job(conn, "thread_analyze", sub, {"post_id": a["post_id"],
+                                                          "analysis_id": analysis_id})
+            view = analysis_view(conn, a)
+        worker.wake()
+        return view
+
+    @app.post("/api/analyses/{analysis_id}/budget")
+    def analysis_budget(analysis_id: int, body: BudgetBody):
+        with database() as conn:
+            load_analysis(conn, analysis_id)
+            try:
+                a = analysis.set_budget(conn, analysis_id, body.budget_usd)
+            except analysis.AnalysisError as exc:
+                raise analysis_error(exc) from None
+            return analysis_view(conn, a)
+
+    @app.get("/api/analyses/{analysis_id}/labels")
+    def analysis_labels(analysis_id: int):
+        with database() as conn:
+            load_analysis(conn, analysis_id)
+            return {"labels": analysis.labels(conn, home, analysis_id)}
 
     @app.get("/api/thread/{post_id}/media/{position}")
     def thread_media_file(post_id: str, position: int):

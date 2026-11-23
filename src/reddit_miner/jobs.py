@@ -1,8 +1,9 @@
 """Background jobs for the web UI: state in SQLite, work done by one worker thread.
 
 A job is a fetch (optionally followed by a build), a build or an export; thread mode adds
-thread_fetch (one post and its comments). The worker calls the
-same engine functions as the CLI. Because every state change is written to SQLite, a browser
+thread_fetch (one post and its comments), thread_scan (vision + scan, which ends in the state
+awaiting_input until the user picks a goal) and thread_analyze (labels; the report later).
+The worker calls the same engine functions as the CLI. Because every state change is written to SQLite, a browser
 that closes or reloads changes nothing, and jobs that were unfinished when the program stopped
 come back as "paused" and resume from the engine's own checkpoints.
 """
@@ -24,6 +25,9 @@ from .fetch_thread import DEFAULT_MAX_COMMENTS as THREAD_MAX_COMMENTS
 from .fetch_thread import ThreadFetchError
 from .fetch_thread import run as run_thread_fetch
 from .fetch_thread import write_thread_md
+from .analysis.budget import BudgetReached
+from .analysis.runner import AnalysisError
+from .llm.provider import LLMError
 from .query import get_pack
 
 ACTIVE = ("queued", "running")
@@ -105,6 +109,17 @@ def list_thread_jobs(conn: sqlite3.Connection, post_id: str, limit: int = 30) ->
     return found
 
 
+def analysis_jobs(conn: sqlite3.Connection, analysis_id: int) -> list[dict]:
+    """The scan and analyze jobs of one analysis, newest first."""
+    rows = conn.execute(
+        "SELECT * FROM jobs WHERE kind IN ('thread_scan', 'thread_analyze') AND "
+        "json_extract(params, '$.analysis_id')=? ORDER BY id DESC", (analysis_id,)).fetchall()
+    found = [_row(r) for r in rows]
+    for job in found:
+        job["queue"] = queue_info(conn, job)
+    return found
+
+
 def active_thread_job(conn: sqlite3.Connection, post_id: str) -> dict | None:
     for job in list_thread_jobs(conn, post_id, limit=10):
         if job["status"] in ACTIVE:
@@ -127,8 +142,8 @@ def request_stop(conn: sqlite3.Connection, job_id: int, action: str) -> dict | N
                      "WHERE id=? AND status='queued'", (now, job_id))
     else:
         conn.execute("UPDATE jobs SET status='cancelled', control=NULL, updated_at=?, "
-                     "finished_at=? WHERE id=? AND status IN ('queued', 'paused', 'failed')",
-                     (now, now, job_id))
+                     "finished_at=? WHERE id=? AND status IN ('queued', 'paused', 'failed', "
+                     "'awaiting_input')", (now, now, job_id))
     conn.execute("UPDATE jobs SET control=?, updated_at=? WHERE id=? AND status='running'",
                  (action, now, job_id))
     conn.commit()
@@ -237,6 +252,13 @@ class Worker:
         except Exception:   # noqa: BLE001 - nothing more can be done; the next turn retries
             pass
 
+    @staticmethod
+    def _analysis_failed(conn: sqlite3.Connection, params: dict) -> None:
+        if params.get("analysis_id"):
+            conn.execute("UPDATE analyses SET status='failed', updated=? WHERE id=? AND status "
+                         "NOT IN ('paused_budget')", (db.now_ts(), int(params["analysis_id"])))
+            conn.commit()
+
     def _claim(self, conn: sqlite3.Connection) -> dict | None:
         row = conn.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY id LIMIT 1"
                            ).fetchone()
@@ -335,6 +357,24 @@ class Worker:
                 set_progress({"step": "done", "percent": 100.0,
                               "comments_stored": info["stats"]["comments_stored"],
                               "comments_expected": info["stats"]["comments_in_archive"]})
+            elif job["kind"] in ("thread_scan", "thread_analyze"):
+                from .analysis import runner
+                home = cfg.home
+                analysis_id = int(params["analysis_id"])
+
+                def on_analysis_progress(p: dict) -> None:
+                    set_progress({**p, "analysis_id": analysis_id})
+
+                if job["kind"] == "thread_scan":
+                    runner.run_scan(conn, home, analysis_id, log=log,
+                                    progress=on_analysis_progress,
+                                    should_stop=lambda: bool(control()))
+                    log("Scan finished. Choose what you want to learn to continue.")
+                    finish("awaiting_input")
+                    return
+                runner.run_analyze(conn, home, analysis_id, log=log,
+                                   progress=on_analysis_progress,
+                                   should_stop=lambda: bool(control()))
             elif job["kind"] == "build":
                 set_progress({"step": "build", "percent": 0})
                 run_build(conn, cfg, sub, params.get("lang") or cfg.language, log)
@@ -356,6 +396,10 @@ class Worker:
         except FetchInterrupted:
             conn.rollback()
             status = "cancelled" if control() == "cancel" else "paused"
+            if status == "cancelled" and params.get("analysis_id"):
+                conn.execute("UPDATE analyses SET status='cancelled', updated=? WHERE id=?",
+                             (db.now_ts(), int(params["analysis_id"])))
+                conn.commit()
             log("Cancelled. Data downloaded so far is kept." if status == "cancelled"
                 else "Paused. Progress is saved; resume to continue where it stopped.")
             finish(status)
@@ -364,6 +408,20 @@ class Worker:
             log(str(exc))
             finish("failed", "This run is larger than 2 hours, or its size could not be "
                              "estimated. Confirm the long run or tighten the filters.", str(exc))
+        except BudgetReached as exc:
+            conn.rollback()
+            log(f"Paused: {exc}")
+            finish("paused", str(exc), "budget")
+        except AnalysisError as exc:
+            conn.rollback()
+            log(f"Stopped: {exc.message}")
+            self._analysis_failed(conn, params)
+            finish("failed", exc.message, exc.details)
+        except LLMError as exc:
+            conn.rollback()
+            log(f"Stopped: {exc.message}")
+            self._analysis_failed(conn, params)
+            finish("failed", exc.message, exc.details)
         except ThreadFetchError as exc:
             conn.rollback()
             log(f"Stopped: {exc}")

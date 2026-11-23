@@ -1,4 +1,5 @@
-// Thread mode: AI analysis of one Reddit post. Step 1 downloads the post and its comments.
+// Thread mode: AI analysis of one Reddit post. Step 1 downloads the post and its comments,
+// steps 2 and 3 (ThreadAnalysis.tsx) scan the thread and label its comments.
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { BookOpen, ExternalLink, MessageSquareText, Pause, Play, Square, X } from "lucide-react";
@@ -13,6 +14,7 @@ import {
 } from "../ui";
 import { StatusBadge, useLiveJob, waitingText } from "./Run";
 import { MediaGallery } from "./ThreadMedia";
+import { ThreadAnalysis } from "./ThreadAnalysis";
 
 /** The post shown on this screen lives in the address: #/thread?post=<id>. */
 function readPostParam(): string | null {
@@ -27,13 +29,14 @@ export function ThreadScreen() {
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<ApiError | null>(null);
   const [reading, setReading] = useState(false);
+  const [focus, setFocus] = useState<string | null>(null);
 
   useEffect(() => {
     const onHash = () => setPostId(readPostParam());
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-  useEffect(() => { setReading(false); }, [postId]);
+  useEffect(() => { setReading(false); setFocus(null); }, [postId]);
 
   const state = useLoad(
     () => (postId ? get<ThreadState>(`/api/thread/${postId}`) : Promise.resolve(null)),
@@ -62,7 +65,7 @@ export function ThreadScreen() {
   }
 
   return (
-    <Page title="Thread" subtitle="Analyse one Reddit post and its comments. Step 1: download the post.">
+    <Page title="Thread" subtitle="Analyse one Reddit post and its comments with AI: download it, scan it, then label every comment.">
       <div className="flex min-h-0 items-start gap-6">
         <div className="flex min-w-0 flex-1 flex-col gap-6">
           <Card title="1. Fetch the post" description="Paste the address of one Reddit post.">
@@ -93,7 +96,12 @@ export function ThreadScreen() {
 
           {job && (job.status !== "done" || !info) ? <FetchProgress job={job} onChanged={reload} /> : null}
 
-          {info ? <PostSummary info={info} threadMd={state.data?.thread_md ?? null} narrow={reading} onRead={() => setReading(true)} /> : null}
+          {info ? <PostSummary info={info} threadMd={state.data?.thread_md ?? null} narrow={reading} onRead={() => { setFocus(null); setReading(true); }} /> : null}
+
+          {info && info.stats.complete && !downloading && postId ? (
+            <ThreadAnalysis postId={postId} analyses={state.data?.analyses ?? []} onChanged={reload}
+              onOpenComment={(id) => { setFocus(id); setReading(true); }} />
+          ) : null}
 
           {!postId && !startError ? (
             <EmptyState icon={<MessageSquareText size={28} strokeWidth={1.5} />} title="No post yet">
@@ -102,7 +110,7 @@ export function ThreadScreen() {
           ) : null}
         </div>
 
-        {reading && info ? <ThreadReader info={info} onClose={() => setReading(false)} /> : null}
+        {reading && info ? <ThreadReader info={info} focus={focus} onClose={() => setReading(false)} /> : null}
       </div>
     </Page>
   );

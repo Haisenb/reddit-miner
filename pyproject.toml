@@ -28,7 +28,7 @@ reddit-miner = "reddit_miner.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-reddit_miner = ["defaults/*.yaml", "web/*", "web/assets/*"]
+reddit_miner = ["defaults/*.yaml", "web/*", "web/assets/*", "analysis/prompts/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
