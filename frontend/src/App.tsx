@@ -5,7 +5,7 @@ import {
   Activity, Download, FolderOpen, MessageSquareText, MessagesSquare, Moon, Settings as SettingsIcon,
   SlidersHorizontal, Sun,
 } from "lucide-react";
-import { get, type Project } from "./api";
+import { get, type AISettingsView, type Project } from "./api";
 import { cx, ErrorBox, ToastProvider, useLoad } from "./ui";
 import { ProjectsScreen } from "./screens/Projects";
 import { RunScreen } from "./screens/Run";
@@ -62,6 +62,17 @@ export default function App() {
   const [dark, setDark] = useState(() => stored("rm-theme") === "dark");
   const [wanted, setWanted] = useState<string | null>(() => stored("rm-project"));
   const projects = useLoad(() => get<{ projects: Project[] }>("/api/projects"), "projects");
+  const [aiName, setAiName] = useState<string | null>(null);
+
+  // in thread mode the footer names the AI provider that receives the text
+  useEffect(() => {
+    if (route !== "thread") return;
+    let alive = true;
+    get<AISettingsView>("/api/ai/settings")
+      .then((ai) => { if (alive) setAiName(ai.provider_label); })
+      .catch(() => { if (alive) setAiName(null); });
+    return () => { alive = false; };
+  }, [route]);
 
   useEffect(() => {
     const onHash = () => setRoute(readRoute());
@@ -147,9 +158,17 @@ export default function App() {
                 {dark ? <Sun size={17} strokeWidth={1.75} aria-hidden="true" /> : <Moon size={17} strokeWidth={1.75} aria-hidden="true" />}
                 {dark ? "Light theme" : "Dark theme"}
               </button>
-              <p className="px-3 text-[12px] leading-4 text-faint">
-                Everything stays on this computer. Only the Arctic Shift archive is contacted.
-              </p>
+              {route === "thread" ? (
+                <p className="px-3 text-[12px] leading-4 text-faint" data-testid="footer-ai">
+                  Thread mode sends the post and comment text (never usernames) to the AI provider:{" "}
+                  <span className="font-medium text-muted">{aiName ?? "the one chosen in Settings"}</span>.
+                  Everything else stays on this computer.
+                </p>
+              ) : (
+                <p className="px-3 text-[12px] leading-4 text-faint">
+                  Everything stays on this computer. Only the Arctic Shift archive is contacted.
+                </p>
+              )}
             </div>
           </aside>
 

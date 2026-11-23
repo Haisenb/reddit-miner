@@ -44,6 +44,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 export const get = <T,>(path: string) => request<T>("GET", path);
 export const post = <T,>(path: string, body?: unknown) => request<T>("POST", path, body ?? {});
 export const put = <T,>(path: string, body: unknown) => request<T>("PUT", path, body);
+export const del = <T,>(path: string) => request<T>("DELETE", path);
 
 export function toApiError(cause: unknown): ApiError {
   if (cause instanceof ApiError) return cause;
@@ -331,4 +332,70 @@ export interface ThreadFetchStarted {
   post_id: string;
   subreddit: string;
   title: string;
+}
+
+// ---- AI provider (thread mode) --------------------------------------------------------------
+
+export type AISlot = "scan" | "label" | "synthesize" | "vision";
+export type JsonMode = "auto" | "json_schema" | "json_object" | "prompt";
+
+export interface AIModelEntry {
+  context_length?: number;
+  input_per_m?: number;
+  output_per_m?: number;
+  json_mode?: JsonMode;
+  vision?: boolean;
+}
+
+export interface AIModelInfo {
+  id: string;
+  name: string;
+  context_length: number | null;
+  input_per_m: number | null;
+  output_per_m: number | null;
+  json_schema: boolean | null;
+  json_object: boolean | null;
+  vision: boolean | null;
+  source: string;
+  priced: boolean;
+}
+
+export interface AIProviderView {
+  id: string;
+  label: string;
+  default_base_url: string;
+  has_catalog: boolean;
+  key_help: string;
+  base_url: string;
+  slots: Record<AISlot, string | null>;
+  models: Record<string, AIModelEntry>;
+  key: { set: boolean; hint: string | null; error: string | null };
+}
+
+export interface AISettingsView {
+  provider: string;
+  provider_label: string;
+  parallel_batches: number;
+  budget_usd: number;
+  skip_low_value: boolean;
+  providers: AIProviderView[];
+  resolved: Record<AISlot, { model: string; info: AIModelInfo; json_mode: JsonMode } | null>;
+  slots: AISlot[];
+}
+
+export interface AIModelList {
+  models: AIModelInfo[];
+  fetched_at: number | null;
+  stale: boolean;
+}
+
+export interface AITestResult {
+  provider: string;
+  base_url: string;
+  model: string;
+  slot: string;
+  reply: string;
+  note: string | null;
+  seconds: number;
+  usage: { input_tokens: number; output_tokens: number; usd: number | null; estimated: boolean };
 }

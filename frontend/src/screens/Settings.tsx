@@ -1,9 +1,10 @@
-// Screen 6: rate limit, data folder, language, and the author-hash salt.
+// Screen 6: rate limit, data folder, language, the author-hash salt, and the AI provider.
 
 import { useEffect, useState } from "react";
 import { Eye, EyeOff, RefreshCw, Save } from "lucide-react";
 import { post, put, get, toApiError, type ApiError, type SettingsData } from "../api";
 import { Button, Card, ConfirmDialog, ErrorBox, Field, inputClass, Loading, Notice, Page, useLoad, useToast } from "../ui";
+import { AIProviderSettings } from "./SettingsAI";
 
 const LANGUAGE: Record<string, string> = { en: "English", nl: "Dutch (Nederlands)" };
 
@@ -97,6 +98,8 @@ export function SettingsScreen() {
               </Field>
             </div>
           </Card>
+
+          <AIProviderSettings />
 
           <Card title="Data folder" description="Where the database, settings and exports are kept.">
             <Field label="Folder" hint="Give a full path. A change takes effect after a restart; existing data stays where it is." className="max-w-2xl">

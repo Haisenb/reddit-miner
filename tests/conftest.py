@@ -12,10 +12,14 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import httpx
+import keyring
+import keyring.backend
+import keyring.errors
 import pytest
 import yaml
 
 from reddit_miner import api, config, db, fetch, media
+from reddit_miner.llm import openai_compat, pricing
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SUB = "bookkeeping"
@@ -80,6 +84,45 @@ class FakeArcticShift:
 
     def paths(self, start: int = 0) -> list[str]:
         return [p for p, _ in self.requests[start:]]
+
+
+class MemoryKeyring(keyring.backend.KeyringBackend):
+    """Stands in for Windows Credential Manager in every test."""
+
+    priority = 1
+
+    def __init__(self):
+        super().__init__()
+        self.store: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service, username):
+        return self.store.get((service, username))
+
+    def set_password(self, service, username, password):
+        self.store[(service, username)] = password
+
+    def delete_password(self, service, username):
+        if (service, username) not in self.store:
+            raise keyring.errors.PasswordDeleteError("not found")
+        del self.store[(service, username)]
+
+
+@pytest.fixture(autouse=True)
+def offline_ai(monkeypatch):
+    """Every test: an in-memory keyring, and AI hosts that fail loudly unless a test installs
+    its own fake. Nothing can reach the real credential store or an AI provider."""
+    memory = MemoryKeyring()
+    previous = keyring.get_keyring()
+    keyring.set_keyring(memory)
+
+    def no_ai_hosts(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"a test tried to reach {request.url}")
+
+    monkeypatch.setattr(openai_compat, "TRANSPORT", httpx.MockTransport(no_ai_hosts))
+    monkeypatch.setattr(openai_compat, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(pricing, "TRANSPORT", httpx.MockTransport(no_ai_hosts))
+    yield memory
+    keyring.set_keyring(previous)
 
 
 @pytest.fixture

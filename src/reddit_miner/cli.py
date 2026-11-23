@@ -245,6 +245,39 @@ def thread_fetch(
     typer.echo(f"  thread.md: {path}")
 
 
+ai_app = typer.Typer(no_args_is_help=True, help="The AI provider used by thread mode.")
+app.add_typer(ai_app, name="ai")
+
+
+@ai_app.command("test")
+def ai_test(slot: str = typer.Option("scan", "--slot",
+                                     help="Which model to test: scan, label, synthesize or "
+                                          "vision.")) -> None:
+    """Send one tiny request to the AI provider chosen in Settings and show the reply."""
+    from .config import home_dir
+    from .llm.keys import KeyStoreError
+    from .llm.provider import LLMError
+    from .llm.service import test_connection
+
+    try:
+        result = test_connection(home_dir(), slot)
+    except LLMError as exc:
+        details = f"\nDetails: {exc.details}" if exc.details else ""
+        raise _fail(f"{exc.message}{details}") from None
+    except KeyStoreError as exc:
+        raise _fail(str(exc)) from None
+    usage = result["usage"]
+    cost = "unknown (no prices set)" if usage["usd"] is None else f"${usage['usd']:.6f}"
+    typer.echo(f"Provider: {result['provider']} ({result['base_url']})")
+    typer.echo(f"Model ({result['slot']}): {result['model']}")
+    typer.echo(f"Reply: {result['reply']!r}")
+    if result["note"]:
+        typer.echo(f"Note: {result['note']}")
+    typer.echo(f"Took {result['seconds']} s; {usage['input_tokens']} input and "
+               f"{usage['output_tokens']} output tokens"
+               + (" (estimated)" if usage["estimated"] else "") + f"; cost {cost}.")
+
+
 @app.command()
 def ui(
     port: Optional[int] = typer.Option(None, "--port", help="Local port (default 8765)."),

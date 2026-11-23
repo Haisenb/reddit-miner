@@ -18,10 +18,11 @@ specified in `SPEC_THREAD_MODE.md` and built in five phases. User-facing documen
 | Proof on real r/askreddit and r/bookkeeping data, new screenshots | Done, committed |
 | Phase 3: Windows build with PyInstaller | Built and smoke-tested; see limits below |
 | Thread mode phase 1: URL parser, thread fetch, CLI, Thread tab step 1 | Done, committed |
-| Thread mode phase 1b: post images (detect, download, show, thread.md; vision slot in the spec) | Done, committed; waiting for the user's go-ahead |
-| Thread mode phases 2-5 (provider layer, scan/label, report, proof) | Not started |
+| Thread mode phase 1b: post images (detect, download, show, thread.md; vision slot in the spec) | Done, committed |
+| Thread mode phase 2: provider layer, keys, model list, Settings section, `ai test` | Done, committed; waiting for the user's go-ahead |
+| Thread mode phases 3-5 (scan/label/vision, report, proof) | Not started |
 
-Next: thread mode phase 2 (provider layer), after the user's go-ahead.
+Next: thread mode phase 3 (scan, label, verify, cache, vision), after the user's go-ahead.
 
 ## What exists
 
@@ -47,6 +48,24 @@ Next: thread mode phase 2 (provider layer), after the user's go-ahead.
   - `jobs.py` kind `thread_fetch`; server `POST /api/thread/fetch`, `GET /api/thread/<id>`,
     `GET /api/thread/<id>/comments`; CLI `reddit-miner thread fetch <url>`.
   - `frontend/src/screens/Thread.tsx` step 1 and a side reader (`ThreadReader`, takes `focus`).
+- Thread mode (phase 2, AI provider), package `src/reddit_miner/llm/`:
+  - `presets.py` OpenRouter, DeepSeek, Gemini, Custom; slots scan, label, synthesize, vision.
+  - `keys.py` API keys in Windows Credential Manager via `keyring` (service `reddit-miner`,
+    account `api-key:<provider>`). `key_hint` shows only the last 4 characters.
+  - `pricing.py` `ModelInfo`, chars/4 estimates, costs; the OpenRouter model list
+    (`GET <base>/models`, cached a week in `<data folder>/ai_models_openrouter.json`).
+  - `settings.py` AI settings in config.yaml under `ai:` (per provider: base URL, slots,
+    per-model context/prices/json mode/vision); slot fallback; `json_mode_for`.
+  - `provider.py` interface (`complete_json`, `complete_text`), `Usage`, `LLMError`
+    (plain message, details, kind), reasoning stripping, JSON extraction, image parts.
+  - `openai_compat.py` the one provider: ladder, repair, retries, plain HTTP errors.
+  - `fake.py` `FakeLLMServer` + `FakeProvider` (the real provider on an in-process fake API)
+    and `canned` replies (good, malformed, repairable, reasoning-wrapped, wrong id, fake quote).
+  - `service.py` the Settings view/update and the connection test.
+  - Server: `GET/PUT /api/ai/settings`, `PUT/DELETE /api/ai/key`, `POST /api/ai/test`,
+    `GET /api/ai/models`. CLI: `reddit-miner ai test [--slot]`.
+  - UI: `frontend/src/screens/SettingsAI.tsx` (Settings, "AI provider" card); the sidebar
+    footer on the Thread screen names the provider.
 - Thread mode (phase 1b, post images):
   - `media.py`: `detect(raw)` (gallery, video thumbnail, direct image, preview fallback,
     crosspost parent), `fetch_media` (polite downloads, limits, statuses), `image_size`
@@ -56,8 +75,9 @@ Next: thread mode phase 2 (provider layer), after the user's go-ahead.
   - `tests/fixtures/arctic_media_posts.json`: real archive records (authors replaced) for
     1xyclzk (image), 1y1u2t0 and 100ffon (galleries, 100ffon with captions), 1y34c2q (video),
     1u4l9e (imgur image that is now removed).
-- `tests/` 208 tests, no network: engine, `test_compact.py`, `test_fetch_cap.py`,
-  `test_thread_url.py`, `test_thread_fetch.py`, `test_thread_media.py`,
+- `tests/` 256 tests, no network, no real credential store: engine, `test_compact.py`, `test_fetch_cap.py`,
+  `test_thread_url.py`, `test_thread_fetch.py`, `test_thread_media.py`, `test_llm.py`,
+  `test_ai_api.py`,
   `test_safety.py`, `test_server.py`, and browser tests in `tests/ui/`.
   `tests/ui/take_screenshots.py` regenerates `docs/screenshots/`.
 - Local data in the project folder (git-ignored): `config.yaml` (salt), `reddit_miner.db`,
@@ -176,6 +196,36 @@ Thread mode:
   downloaded again. Videos: only the preview image, never the video.
 - `tests/conftest.py`'s `server` fixture makes every image download fail loudly unless a test
   installs its own fake image host, so no test can reach the network.
+- AI provider (phase 2):
+  - No native Anthropic provider: Claude is reached through OpenRouter (the spec allows this).
+  - Structured output: the first rung is per model. OpenRouter: `structured_outputs` in the
+    model list -> json_schema, `response_format` -> json_object, neither -> plain prompt,
+    unknown model -> json_object. DeepSeek and Custom start at json_object, Gemini at
+    json_schema. The user can force a rung per model. A 400/422 answer to a response_format
+    steps down one rung and is remembered for that provider object. json_schema is sent with
+    `strict: false`. The schema is also written into the system prompt, for weak models.
+  - A reply is used only after reasoning is removed: `<think>`, `<thinking>`, `<reasoning>`
+    blocks; an unclosed one at the start means the whole reply is reasoning (then the repair
+    call runs). Separate reasoning fields in the API answer are ignored.
+  - One repair call quotes the problem (not JSON, or the pydantic errors). Failure after that
+    raises `StructuredOutputError`; every error carries the usage spent so far.
+  - Retries: 429, 5xx and network errors, 4 retries, backoff 2, 4, 8, 16 s (max 60) or
+    `Retry-After`. 401/403 = key refused, 402 = no credit, 404 or "not a valid model" =
+    unknown model.
+  - Cost: OpenRouter is asked for `usage.cost` and that number is used; otherwise tokens x the
+    model's prices; with no prices the cost is `None` ("unknown"), not $0. Missing `usage`
+    falls back to chars/4 and is marked estimated.
+  - The "Custom" provider may have no key (local servers); the others refuse to send without.
+  - Settings keeps one block per provider, so switching between OpenRouter and DeepSeek keeps
+    each one's key, models and prices. "Use one model for scan, label and synthesize" saves only
+    the scan slot; label and synthesize fall back to it.
+  - Defaults: parallel batches 2 (1-8), budget cap $0.50 (up to $100), skip low-value on.
+  - `tests/conftest.py` has an autouse fixture: an in-memory keyring and AI hosts that fail
+    loudly, so no test reaches Windows Credential Manager or a provider.
+  - `packaging/build.bat` now collects keyring (`--collect-submodules keyring
+    --copy-metadata keyring`). Not rebuilt yet; that is phase 5.
+  - `keyring` was installed into .venv with `uv pip install keyring` only: a full
+    `uv pip install -e .` failed while a reddit-miner window held `.venv\Scripts\reddit-miner.exe`.
 - SPEC_THREAD_MODE.md now has a fourth model slot "vision" and a "Post images" section for
   phase 3 (one cached structured description per image, appended to the post text for scan,
   label and synthesize; a clear warning when no vision model is set).
@@ -193,6 +243,10 @@ Thread mode:
   1784x1222, 1.1 MB, from i.redd.it. Also live: 100ffon, 7 of 7 gallery images with
   captions; 1u4l9e, the imgur image reported as removed. Screenshots in
   `docs/screenshots/thread/1b-*.jpg`.
+- Phase 2 (2026-11-23), live: the OpenRouter model list (476 models) loads and is searchable;
+  a request with a made-up key to the real OpenRouter API came back as "OpenRouter refused
+  the API key" (HTTP 401). A real key was never entered, so a successful live completion is
+  not verified yet. Screenshots `docs/screenshots/thread/2-*.jpg`.
 
 ## Known limits and things not verified
 

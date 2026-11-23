@@ -31,6 +31,11 @@ from .fetch import MAX_UNATTENDED_SEC, coverage, dates_to_window, days_to_window
 from .prompts import prompt_lenses
 from .signals import CATEGORIES, Signals, signals_path
 from .stats import compute_stats
+from .llm import keys as ai_keys
+from .llm import pricing as ai_pricing
+from .llm import service as ai_service
+from .llm.presets import PRESETS as AI_PRESETS
+from .llm.provider import LLMError
 from .thread_url import ThreadUrlError, resolve as resolve_thread_url
 
 HOST = "127.0.0.1"          # never anything else: this app is local-only
@@ -135,6 +140,25 @@ class JobRequest(FetchRequest):
 class ThreadFetchRequest(BaseModel):
     url: str
     max_comments_per_post: int = Field(fetch_thread.DEFAULT_MAX_COMMENTS, ge=0, le=10_000_000)
+
+
+class AISettingsBody(BaseModel):
+    provider: Optional[str] = None
+    base_url: Optional[str] = None
+    slots: Optional[dict[str, Optional[str]]] = None
+    models: Optional[dict[str, dict]] = None
+    parallel_batches: Optional[int] = None
+    budget_usd: Optional[float] = None
+    skip_low_value: Optional[bool] = None
+
+
+class AIKeyBody(BaseModel):
+    provider: str
+    key: str
+
+
+class AITestBody(BaseModel):
+    slot: str = "scan"
 
 
 class PackChange(BaseModel):
@@ -693,6 +717,71 @@ def create_app(home: Path | None = None, start_worker: bool = True,
                                 "changing the salt.", status=409)
         regenerate_salt(home)
         return settings_view()
+
+    # ---- AI provider (thread mode) ---------------------------------------------------------
+    # The API key is written to the operating system's credential store and is never sent
+    # back, logged or stored anywhere else.
+
+    def ai_provider_id(value: str) -> str:
+        if value not in AI_PRESETS:
+            raise UserError("Choose one of the listed AI providers.", value)
+        return value
+
+    @app.get("/api/ai/settings")
+    def ai_settings_get():
+        return ai_service.view(home)
+
+    @app.put("/api/ai/settings")
+    def ai_settings_put(body: AISettingsBody):
+        try:
+            return ai_service.update(home, **body.model_dump())
+        except (ValueError, TypeError) as exc:
+            raise UserError(str(exc) or "Some AI settings are not valid.") from None
+
+    @app.put("/api/ai/key")
+    def ai_key_put(body: AIKeyBody):
+        try:
+            ai_keys.set_key(ai_provider_id(body.provider), body.key)
+        except ai_keys.KeyStoreError as exc:
+            raise UserError(str(exc), exc.__cause__.__class__.__name__ if exc.__cause__
+                            else None) from None
+        return ai_service.view(home)
+
+    @app.delete("/api/ai/key")
+    def ai_key_delete(provider: str):
+        try:
+            ai_keys.delete_key(ai_provider_id(provider))
+        except ai_keys.KeyStoreError as exc:
+            raise UserError(str(exc)) from None
+        return ai_service.view(home)
+
+    @app.post("/api/ai/test")
+    def ai_test(body: AITestBody):
+        try:
+            return ai_service.test_connection(home, body.slot)
+        except LLMError as exc:
+            raise UserError(exc.message, exc.details,
+                            400 if exc.kind in ("config", "auth", "model", "credits")
+                            else 502) from None
+        except ai_keys.KeyStoreError as exc:
+            raise UserError(str(exc)) from None
+
+    @app.get("/api/ai/models")
+    def ai_models(refresh: bool = False):
+        """The OpenRouter model list (cached for a week in the data folder)."""
+        base = ai_service.view(home)
+        openrouter = next(p for p in base["providers"] if p["id"] == "openrouter")
+        try:
+            models, fetched = ai_pricing.load_catalog(home, openrouter["base_url"], refresh)
+        except Exception as exc:   # noqa: BLE001 - any network or format problem
+            cached = ai_pricing.cached_catalog(home)
+            if cached:
+                return {"models": [m.view() for m in cached.values()], "fetched_at": None,
+                        "stale": True}
+            raise UserError("The OpenRouter model list could not be downloaded. You can still "
+                            "type a model id by hand.", f"{exc.__class__.__name__}: {exc}",
+                            502) from None
+        return {"models": [m.view() for m in models], "fetched_at": fetched, "stale": False}
 
     # ---- the built frontend ----------------------------------------------------------------
 

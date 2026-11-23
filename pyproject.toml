@@ -14,6 +14,8 @@ dependencies = [
     "zstandard>=0.22",
     "fastapi>=0.110",
     "uvicorn>=0.29",
+    "pydantic>=2.6",
+    "keyring>=25",           # API keys live in Windows Credential Manager
 ]
 
 [project.optional-dependencies]
