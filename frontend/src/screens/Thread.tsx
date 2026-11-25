@@ -46,6 +46,9 @@ export function ThreadScreen() {
   const live = useLiveJob(state.data?.fetch_job ?? null, reload);
   const info = state.data?.info ?? null;
   const job = live.job;
+  // opened from the Threads screen: show the post's address so "Fetch" can refresh it
+  const loadedUrl = info?.post.url ?? "";
+  useEffect(() => { if (loadedUrl) setUrl((old) => old || loadedUrl); }, [loadedUrl]);
   const downloading = job !== null && (job.status === "queued" || job.status === "running");
 
   async function start(event: FormEvent) {

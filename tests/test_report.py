@@ -235,3 +235,23 @@ def test_api_report_change_goal_and_export(home, cfg, conn, server, monkeypatch)
         assert exported["files"] == ["labels.jsonl", "report.json", "report.md",
                                      "report_for_llm.md", "thread.md"]
         assert opened and str(opened[0]) == exported["dir"]
+
+
+def test_the_proof_script(conn, cfg, home, done, offline_ai, capsys):
+    import importlib.util
+    from pathlib import Path as _Path
+    spec = importlib.util.spec_from_file_location(
+        "check_analysis", _Path(__file__).parent.parent / "scripts" / "check_analysis.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    a, model, llm = done
+    assert script.check_report_files(cfg, a["id"]) is True
+    out = capsys.readouterr().out
+    assert "recount of every section from labels.jsonl: identical" in out
+    assert "every quote an exact piece of its comment: yes" in out
+    assert script.check_no_key_on_disk(home) is True          # sk-or-test-key-0000 is saved
+    assert "1 saved key(s) (openrouter): 0 found" in capsys.readouterr().out
+    (home / "leak.txt").write_text("oops sk-or-test-key-0000", encoding="utf-8")
+    assert script.check_no_key_on_disk(home) is False
+    assert "leak.txt contains the openrouter key" in capsys.readouterr().out
+    assert script.check_report_files(cfg, 999) is False

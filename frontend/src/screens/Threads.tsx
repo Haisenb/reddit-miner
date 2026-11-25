@@ -1,7 +1,7 @@
 // Screen 3: thread table with sorting, filters and full-text search, plus a reader panel.
 
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, ExternalLink, MessagesSquare, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, ExternalLink, MessagesSquare, Search, Sparkles, X } from "lucide-react";
 import { get, post, toApiError, type ApiError, type ThreadDetail, type ThreadList, type ThreadRow } from "../api";
 import { useApp } from "../App";
 import { day, num, signalLabel } from "../lib/format";
@@ -277,7 +277,11 @@ function Reader({ id, query, inPack, onPack, onClose }: {
           <input type="checkbox" className="size-4 accent-[var(--accent)]" checked={inPack} onChange={(e) => onPack(e.target.checked)} />
           In research pack
         </label>
-        <Button size="sm" variant="ghost" icon={<X size={15} aria-hidden="true" />} onClick={onClose}>Close</Button>
+        <div className="flex items-center gap-1">
+          {/* thread mode: the post is already downloaded, so the Thread tab opens at step 2 */}
+          <Button size="sm" icon={<Sparkles size={14} aria-hidden="true" />} onClick={() => { window.location.hash = `/thread?post=${id}`; }}>Analyze with AI</Button>
+          <Button size="sm" variant="ghost" icon={<X size={15} aria-hidden="true" />} onClick={onClose}>Close</Button>
+        </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         {thread.error ? <ErrorBox error={thread.error} onRetry={thread.reload} /> : null}

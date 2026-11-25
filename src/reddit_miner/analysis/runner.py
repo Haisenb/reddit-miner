@@ -127,12 +127,16 @@ def add_warnings(conn: sqlite3.Connection, analysis_id: int, new: list[str]) -> 
 
 # ---- checks before anything is sent ----------------------------------------------------------
 
-def models_now(home: Path) -> dict:
-    """The models, prices and context lengths an analysis started now would use."""
+def models_now(home: Path, model: str | None = None) -> dict:
+    """The models, prices and context lengths an analysis started now would use. `model`
+    replaces the scan, label and synthesize models (the vision model stays)."""
     s = ai_settings.load(home)
     models = {"provider": s.provider, "provider_label": provider_label(s.provider)}
     for slot in SLOTS:
         models[slot] = s.model_for(slot)
+    if model:
+        for slot in ("scan", "label", "synthesize"):
+            models[slot] = model
     models["info"] = {m: ai_settings.model_info(home, s, m).view()
                       for m in {models[slot] for slot in SLOTS if models[slot]}}
     return models
@@ -204,8 +208,8 @@ def scan_estimate(conn: sqlite3.Connection, home: Path, post_id: str,
 
 
 def create(conn: sqlite3.Connection, home: Path, post_id: str, *, budget: float | None = None,
-           situation: str | None = None) -> dict:
-    models = models_now(home)
+           situation: str | None = None, model: str | None = None) -> dict:
+    models = models_now(home, model)
     warnings = readiness(conn, home, post_id, models)
     s = ai_settings.load(home)
     cap = float(budget) if budget is not None else s.budget_usd

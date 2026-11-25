@@ -21,11 +21,28 @@ specified in `SPEC_THREAD_MODE.md` and built in five phases. User-facing documen
 | Thread mode phase 1b: post images (detect, download, show, thread.md; vision slot in the spec) | Done, committed |
 | Thread mode phase 2: provider layer, keys, model list, Settings section, `ai test` | Done, committed |
 | Thread mode phase 3: vision, scan, awaiting_input, labels, verify, cache, budget, steps 2-3 UI | Done, committed |
-| Thread mode phase 4: aggregate, synthesize, report, exports, Change goal, report tabs, history | Done, committed; waiting for the user's go-ahead |
-| Thread mode phase 5 (Analyze button on Threads, CLI, README, live proof, exe) | Not started |
+| Thread mode phase 4: aggregate, synthesize, report, exports, Change goal, report tabs, history | Done, committed |
+| Thread mode phase 5: Analyze button, CLI, README, proof script, screenshot script, exe rebuilt | Done, committed |
+| Thread mode phase 5: live proof on the example URL | Waiting for the user's OpenRouter key |
 
-Next: thread mode phase 5, after the user's go-ahead. It needs a real API key (the user's) for
-the live run on the example URL under a $0.25 cap.
+Next: the live proof. Needs the user's OpenRouter key in Windows Credential Manager (service
+`reddit-miner`, account `api-key:openrouter`). The user chose OpenRouter over the Gemini key
+that is already saved. Steps, all in D:\reddit-miner:
+1. Settings (or `llm.service.update`): provider openrouter, scan model
+   `deepseek/deepseek-v4-flash` ($0.09/$0.18 per M), vision `google/gemini-2.5-flash-lite`
+   ($0.10/$0.40), cache the OpenRouter model list (`GET /api/ai/models` or
+   `llm.pricing.load_catalog`). `reddit-miner ai test`.
+2. `reddit-miner thread analyze <example URL> --budget 0.25 --yes` (scans first, default option).
+3. `reddit-miner thread analyze <example URL> --option <another> --yes` (Change goal: label cost
+   must be 0).
+4. `python scripts/check_analysis.py <id>` for both analyses (recount, quotes, key on disk).
+5. Show report.md's head, the coverage line, the actual cost.
+6. Screenshots: copy `reddit_miner.db`, `config.yaml` and `exports/nootopics` to a scratch
+   folder (the user's own reddit-miner holds the lock on D:\reddit-miner) and run
+   `python tests/ui/take_thread_screenshots.py --home <copy> --post 1xyclzk --out
+   docs/screenshots/thread`.
+7. Rebuild the exe once more (`packaging\build.bat`): the build from 2026-11-25 predates the
+   last one-word message fix in `llm/openai_compat.py`.
 
 ## What exists
 
@@ -105,6 +122,15 @@ the live run on the example URL under a $0.25 cap.
   - UI: `frontend/src/screens/ThreadReport.tsx` (4. Report with tabs Answer, Stances,
     Outcomes & conditions, Arguments, Analytics, Raw labels; Change goal, Export, Copy report
     for LLM; 5. History).
+- Thread mode (phase 5):
+  - Threads screen reader: "Analyze with AI" opens `#/thread?post=<id>`; a subreddit-mode post
+    has its comments already, so the Thread screen goes straight to step 2.
+  - CLI `thread scan`, `thread analyze`, `thread report` (`cli.py`). `analyze` continues a
+    paused or failed analysis, uses an awaiting one, makes a Change goal analysis from a
+    finished one, or scans first. It asks before spending unless `--yes`.
+  - `scripts/check_analysis.py <id>`: recounts report.json from labels.jsonl, checks every
+    quote and searches the data folder for saved API keys (never printing them).
+  - `tests/ui/take_thread_screenshots.py`: the four steps, light and dark.
 - Thread mode (phase 1b, post images):
   - `media.py`: `detect(raw)` (gallery, video thumbnail, direct image, preview fallback,
     crosspost parent), `fetch_media` (polite downloads, limits, statuses), `image_size`
@@ -114,10 +140,11 @@ the live run on the example URL under a $0.25 cap.
   - `tests/fixtures/arctic_media_posts.json`: real archive records (authors replaced) for
     1xyclzk (image), 1y1u2t0 and 100ffon (galleries, 100ffon with captions), 1y34c2q (video),
     1u4l9e (imgur image that is now removed).
-- `tests/` 306 tests, no network, no real credential store: engine, `test_compact.py`, `test_fetch_cap.py`,
+- `tests/` 313 tests, no network, no real credential store: engine, `test_compact.py`, `test_fetch_cap.py`,
   `test_thread_url.py`, `test_thread_fetch.py`, `test_thread_media.py`, `test_llm.py`,
   `test_ai_api.py`, `test_aggregate.py` (every formula on a hand-built thread whose expected
-  numbers were worked out by hand), `test_report.py`, `test_analysis.py` (with `analysis_fakes.py`: a fake model that answers
+  numbers were worked out by hand), `test_report.py`, `test_thread_cli.py`,
+  `test_analysis.py` (with `analysis_fakes.py`: a fake model that answers
   each pass from what it was sent and can misbehave on purpose),
   `test_safety.py`, `test_server.py`, and browser tests in `tests/ui/`.
   `tests/ui/take_screenshots.py` regenerates `docs/screenshots/`.
@@ -330,6 +357,14 @@ Thread mode:
     and opens the folder.
   - Analyses finished before phase 4 stay "labelled" without a report; Change goal on them
     writes one.
+- Phase 5:
+  - `thread scan --model ID` replaces the scan, label and synthesize models of that analysis
+    (the spec's default is one model for all three); the vision model stays.
+  - The CLI downloads the post first when it is not in the database.
+  - README was rewritten to fit both modes in 113 lines.
+  - The packaged exe (rebuilt 2026-11-25, 40 MB) has the thread commands and the prompt files,
+    and reads Windows Credential Manager (checked with the saved Gemini key against a closed
+    local port, so nothing was sent). `build.bat` collects keyring.
   - The sentiment chart needs an explicit key order: JavaScript puts "0", "1", "2" before
     "-2", "-1".
 - SPEC_THREAD_MODE.md now has a fourth model slot "vision" and a "Post images" section for

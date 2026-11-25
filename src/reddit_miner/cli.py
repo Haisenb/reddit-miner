@@ -245,6 +245,213 @@ def thread_fetch(
     typer.echo(f"  thread.md: {path}")
 
 
+def _thread_post(conn, cfg, url: str) -> str:
+    """The post id for an address; downloads the post first if it is not in the database."""
+    from . import fetch_thread
+    from .thread_url import resolve
+
+    try:
+        ref = resolve(url)
+    except ThreadUrlError as exc:
+        raise _fail(str(exc)) from None
+    if conn.execute("SELECT 1 FROM posts p WHERE p.id=? AND EXISTS (SELECT 1 FROM comments c "
+                    "WHERE c.link_id=?)", (ref.post_id, "t3_" + ref.post_id)).fetchone() is None:
+        typer.echo("This post is not downloaded yet; downloading it first.")
+        client = ArcticShiftClient(cfg)
+        try:
+            fetch_thread.run(conn, cfg, client, ref.post_id, source_url=url, echo=typer.echo)
+            fetch_thread.write_thread_md(conn, cfg, ref.post_id)
+        except fetch_thread.ThreadFetchError as exc:
+            raise _fail(str(exc)) from None
+        except ApiError as exc:
+            raise _fail(str(exc)) from None
+        finally:
+            client.close()
+    return ref.post_id
+
+
+def _money(value) -> str:
+    return "unknown" if value is None else f"${value:.4f}"
+
+
+def _confirm(question: str, yes: bool) -> None:
+    if not yes and not typer.confirm(question, default=True):
+        raise typer.Exit(code=0)
+
+
+def _print_scan(a: dict, url: str) -> None:
+    scan = a["scan"]
+    typer.echo("")
+    typer.echo(f"Summary: {scan['post_summary']}")
+    typer.echo(f"Main claim or question: {scan['post_main_claim']}")
+    found = ", ".join(f"{k.replace('_', ' ')} ~{v.get('approx_count') or v['approx_comments']}"
+                      for k, v in scan["found"].items() if v["present"]) or "nothing notable"
+    typer.echo(f"Found: {found}")
+    typer.echo("Options:")
+    for o in scan["options"]:
+        mark = " (default)" if o["id"] == scan["default_option"] else ""
+        typer.echo(f"  {o['id']}) {o['title']}{mark}: {o['why']} "
+                   f"[evidence: {', '.join(o['evidence_cids'])}]")
+    typer.echo(f"Question: {scan['clarifying_question']}")
+    for w in a["warnings"]:
+        typer.echo(f"Note: {w}")
+    typer.echo(f"\nScan cost {_money(a['cost']['usd'])}. Next: reddit-miner thread analyze "
+               f'"{url}" --option {scan["default_option"]} [--situation "..."]')
+
+
+@thread_app.command("scan")
+def thread_scan(
+    url: str = typer.Argument(..., help="The address of one Reddit post."),
+    model: Optional[str] = typer.Option(None, "--model", help="Use this model for the scan, "
+                                        "the labels and the answer (instead of Settings)."),
+    situation: Optional[str] = typer.Option(None, "--situation",
+                                            help="Your situation, to shape the options."),
+    budget: Optional[float] = typer.Option(None, "--budget", help="Budget cap in US dollars."),
+    yes: bool = typer.Option(False, "--yes", help="Do not ask before spending money."),
+) -> None:
+    """Scan a post with AI: a summary and 2 to 5 things you could learn from it."""
+    from .analysis import runner
+    from .analysis.budget import BudgetReached
+    from .llm.provider import LLMError
+
+    cfg = load_config()
+    conn = db.connect(cfg.db_path)
+    try:
+        post_id = _thread_post(conn, cfg, url)
+        est = runner.scan_estimate(conn, cfg.home, post_id, situation)
+        if est["problem"] and not model:
+            raise _fail(est["problem"])
+        for w in est["warnings"]:
+            typer.echo(f"Note: {w}")
+        typer.echo(f"Scan estimate: {_money(est['usd'])}"
+                   + (f" (images {_money(est['vision']['usd'])})" if est["vision"] else ""))
+        _confirm("Scan now?", yes)
+        try:
+            a = runner.create(conn, cfg.home, post_id, budget=budget, situation=situation,
+                              model=model)
+            a = runner.run_scan(conn, cfg.home, a["id"], log=typer.echo)
+        except (runner.AnalysisError, LLMError) as exc:
+            raise _fail(f"{exc.message}" + (f"\nDetails: {exc.details}" if exc.details
+                                             else "")) from None
+        except BudgetReached as exc:
+            raise _fail(str(exc)) from None
+        typer.echo(f"Analysis {a['id']}")
+        _print_scan(a, url)
+    finally:
+        conn.close()
+
+
+@thread_app.command("analyze")
+def thread_analyze(
+    url: str = typer.Argument(..., help="The address of one Reddit post."),
+    option: Optional[str] = typer.Option(None, "--option", help="One of the scan's options "
+                                         "(a, b, ...). Default: the scan's suggestion."),
+    goal: Optional[str] = typer.Option(None, "--goal", help="Your own goal instead of an option."),
+    situation: Optional[str] = typer.Option(None, "--situation", help="Your situation."),
+    budget: Optional[float] = typer.Option(None, "--budget",
+                                           help="Budget cap in US dollars (raises the cap of a "
+                                                "paused analysis)."),
+    yes: bool = typer.Option(False, "--yes", help="Do not ask before spending money."),
+) -> None:
+    """Label every comment and write the report (scans first if needed; a new goal reuses every label)."""
+    from .analysis import runner
+    from .analysis.budget import BudgetReached
+    from .analysis.report import export_dir
+    from .llm.provider import LLMError
+
+    if option and goal:
+        raise _fail("give either --option or --goal, not both")
+    cfg = load_config()
+    conn = db.connect(cfg.db_path)
+    try:
+        post_id = _thread_post(conn, cfg, url)
+        try:
+            past = runner.list_for_post(conn, post_id)
+            latest = past[0] if past else None
+            new_goal = bool(option or goal or situation)
+            if latest and latest["status"] in ("labelling", "synthesizing", "paused_budget",
+                                               "failed") and latest["goal"].get("text") \
+                    and not new_goal:
+                a = latest
+                typer.echo(f"Continuing analysis {a['id']}.")
+            elif latest and latest["status"] == "awaiting_input":
+                a = runner.set_goal(conn, latest["id"], option_id=option, text=goal,
+                                    situation=situation)
+            elif latest and latest["status"] in ("labelled", "done") and latest["scan"]:
+                a = runner.change_goal(conn, latest["id"], option_id=option, text=goal,
+                                       situation=situation)
+                typer.echo(f"New analysis {a['id']} with the scan and labels of analysis "
+                           f"{latest['id']}.")
+            else:
+                est = runner.scan_estimate(conn, cfg.home, post_id, situation)
+                if est["problem"]:
+                    raise _fail(est["problem"])
+                typer.echo(f"Scan estimate: {_money(est['usd'])}")
+                _confirm("Scan first?", yes)
+                a = runner.create(conn, cfg.home, post_id, budget=budget, situation=situation)
+                a = runner.run_scan(conn, cfg.home, a["id"], log=typer.echo)
+                a = runner.set_goal(conn, a["id"], option_id=option, text=goal,
+                                    situation=situation)
+            if budget is not None and budget != a["budget"]:
+                a = runner.set_budget(conn, a["id"], budget)
+            est = runner.label_estimate(conn, cfg.home, a["id"])
+            typer.echo(f"Goal: {a['goal']['text']}")
+            typer.echo(f"Labels: {est['to_label']:,} comments ({est['cached']:,} already "
+                       f"labelled, {est['skipped_low_value']:,} skipped as low value), "
+                       f"{est['batches']} batch(es), {_money(est['usd'])}; the answer "
+                       f"{_money(est['synthesize']['usd'])}. Total about "
+                       f"{_money(est['total_usd'])}; spent so far {_money(est['spent'])} of the "
+                       f"${est['budget']:.2f} cap.")
+            _confirm("Go ahead?", yes)
+            a = runner.run_analyze(conn, cfg.home, a["id"], log=typer.echo)
+        except BudgetReached as exc:
+            raise _fail(f"{exc}\nThe finished labels are kept. Continue with: reddit-miner "
+                        f'thread analyze "{url}" --budget <higher cap>') from None
+        except (runner.AnalysisError, LLMError) as exc:
+            raise _fail(f"{exc.message}" + (f"\nDetails: {exc.details}" if exc.details
+                                             else "")) from None
+        report = runner.get_report(conn, a["id"])
+        c = report["meta"]["coverage"]
+        cost = a["cost"]
+        typer.echo("")
+        typer.echo(f"Analysis {a['id']} done. Labelled {c['labelled']:,} of "
+                   f"{c['comments_total']:,}; skipped {c['skipped_low_value']:,} as low value.")
+        typer.echo(f"Cost {_money(cost['usd'])} (" + ", ".join(
+            f"{k} {_money(v)}" for k, v in cost["by_step"].items() if v) + f"), "
+            f"{cost['calls']} model calls.")
+        typer.echo(f"\n{report['answer']['summary']}\n")
+        typer.echo(f"Report: {export_dir(cfg, report) / 'report.md'}")
+        typer.echo(f"Show it: reddit-miner thread report {a['id']}")
+    finally:
+        conn.close()
+
+
+@thread_app.command("report")
+def thread_report(
+    analysis_id: int = typer.Argument(..., help="The analysis number."),
+    format: str = typer.Option("md", "--format", help="md or json."),
+) -> None:
+    """Print an analysis's report."""
+    from .analysis import runner
+    from .analysis.report import render_markdown
+
+    if format not in ("md", "json"):
+        raise _fail("--format must be md or json")
+    cfg = load_config()
+    conn = db.connect(cfg.db_path)
+    try:
+        report = runner.get_report(conn, analysis_id)
+    finally:
+        conn.close()
+    if report is None:
+        raise _fail(f"analysis {analysis_id} has no report (yet)")
+    if format == "json":
+        import json as _json
+        typer.echo(_json.dumps(report, ensure_ascii=False, indent=1))
+    else:
+        typer.echo(render_markdown(report))
+
+
 ai_app = typer.Typer(no_args_is_help=True, help="The AI provider used by thread mode.")
 app.add_typer(ai_app, name="ai")
 

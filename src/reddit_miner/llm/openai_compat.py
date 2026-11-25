@@ -90,7 +90,7 @@ class OpenAICompatibleProvider(Provider):
     def _model(self, slot: str) -> str:
         model = self.model_for(slot)
         if not model:
-            what = "a vision model" if slot == "vision" else "a model"
+            what = "vision model" if slot == "vision" else "model"
             raise LLMError(f"No {what} is chosen for {self.name}. Choose one in Settings, "
                            "AI provider.", f"slot {slot} is empty", "config")
         return model
