@@ -20,6 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "playwright>=1.45"]   # playwright: browser tests in tests/ui
+package = ["pyinstaller>=6", "pystray>=0.19", "pillow>=10"]   # packaging/build.bat
 
 [project.scripts]
 reddit-miner = "reddit_miner.cli:main"

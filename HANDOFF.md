@@ -6,7 +6,7 @@ later instructions, summarised under "Decisions". Thread mode (AI analysis of on
 specified in `SPEC_THREAD_MODE.md` and built in five phases. User-facing documentation is
 `README.md`.
 
-## Status (2026-11-25)
+## Status (2026-11-26)
 
 | Milestone | State |
 |---|---|
@@ -24,8 +24,10 @@ specified in `SPEC_THREAD_MODE.md` and built in five phases. User-facing documen
 | Thread mode phase 4: aggregate, synthesize, report, exports, Change goal, report tabs, history | Done, committed |
 | Thread mode phase 5: Analyze button, CLI, README, proof script, screenshot script, exe rebuilt | Done, committed |
 | Thread mode phase 5: live proof on the example URL (DeepSeek, at the user's choice) | Done, committed |
+| Installer: Setup.exe wizard (Inno Setup), tray program without console, CLI exe | Done, committed |
 
-Thread mode is complete. Nothing is in progress; the next step is the user's review.
+Thread mode is complete. The Windows installer is built and tested (see "Rebuilding the Windows
+program and installer"). Nothing is in progress; the next step is the user's review.
 
 ## What exists
 
@@ -42,7 +44,8 @@ Thread mode is complete. Nothing is in progress; the next step is the user's rev
   - `query.py` read-only queries. `server.py` FastAPI app, SSE, data-folder lock, `serve()`.
   - `web/` the built frontend (committed, so no Node at runtime).
 - `frontend/` React + Vite + TypeScript + Tailwind source (`src/screens/*.tsx`).
-- `packaging/launcher.py`, `packaging/build.bat` the Windows build.
+- `packaging/` the Windows build and installer: `reddit-miner.spec`, `tray_app.py`,
+  `launcher.py`, `installer.iss`, `make_icon.py`, `reddit-miner.ico`, `build.bat`.
 - Thread mode (phase 1):
   - `thread_url.py` parses every post address form; `/s/` share links get one HEAD redirect.
   - `fetch_thread.py` downloads one post and its comments (`run`), resumes from
@@ -148,23 +151,46 @@ packaging\build.bat                   # builds dist\reddit-miner\reddit-miner.ex
 The venv is Python 3.12.13 (`uv venv --python 3.12 .venv`, then
 `uv pip install --python .venv/Scripts/python.exe -e ".[dev]"`). Node 24 is on this machine.
 
-## Rebuilding the Windows program (Phase 3)
+## Rebuilding the Windows program and installer
 
-1. `uv pip install --python .venv\Scripts\python.exe pyinstaller` (once).
-2. If the UI changed: `cd frontend && npm run build`.
-3. `packaging\build.bat`. It runs PyInstaller in one-folder mode with
-   `--collect-data reddit_miner` (the built UI and the default signal files) and
-   `--collect-submodules uvicorn`. Output: `dist\reddit-miner\` (about 39 MB), not committed.
-4. Copy the whole `dist\reddit-miner\` folder to the target PC and double-click
-   `reddit-miner.exe`. A console window stays open while it runs; closing it stops the
-   program. With arguments the exe is the command line tool (`reddit-miner.exe stats r/X`).
-5. The packaged program keeps its data in `Documents\reddit-miner` unless
-   `REDDIT_MINER_HOME` is set or a folder was chosen in Settings.
+1. Once: `uv pip install --python .venv\Scripts\python.exe -e ".[package]"` (PyInstaller,
+   pystray, Pillow) and `winget install JRSoftware.InnoSetup` (Inno Setup 6, a user install in
+   `%LOCALAPPDATA%\Programs\Inno Setup 6`; build.bat also looks in Program Files (x86)).
+2. If the UI changed: `cd frontend && npm run build`. If the favicon changed:
+   `python packaging\make_icon.py` (renders `packaging\reddit-miner.ico` with Edge).
+3. `packaging\build.bat`:
+   - PyInstaller with `packaging\reddit-miner.spec` gives `dist\reddit-miner\`, two programs
+     sharing `_internal\`: `Reddit Miner.exe` (`packaging\tray_app.py`, windowed) and
+     `reddit-miner-cli.exe` (`packaging\launcher.py`, console; no arguments = UI in a console).
+   - ISCC with `packaging\installer.iss` and `/DAppVersion=` from `reddit_miner.__version__`
+     gives `dist\RedditMiner-Setup-<version>.exe` (about 35 MB). Nothing in dist is committed.
+4. Give people the Setup.exe. For a new release bump `__version__` and pyproject; never change
+   the AppId GUID in installer.iss, so new versions install over old ones.
+5. Data stays in `Documents\reddit-miner` unless `REDDIT_MINER_HOME` is set or a folder was
+   chosen in Settings.
 
-Tested on this machine: the exe, copied to another folder and started with a bare environment
-(no Python on PATH), served the UI and its assets, the UI rendered in Edge with no JavaScript
-errors, the packaged Dutch signal file loaded, a second start on the same data folder was
-refused with the clear message, and `stats` worked through the exe.
+The desktop program (`tray_app.py`): no console; output goes to `<data folder>\reddit-miner.log`
+(rotated past 2 MB). It reuses a running copy only if that copy serves the same data folder
+(checked with `/api/health`), otherwise it picks a free port. uvicorn runs in a thread; the
+pystray icon has Open (default, left click), Open data folder and Quit (asks first if jobs are
+queued or running). Start-up errors and questions are always-on-top message boxes. Started with
+arguments, it points to reddit-miner-cli.exe.
+
+The installer: all users, Program Files, admin prompt (the user's choice), Start menu entry,
+optional desktop shortcut (ticked by default); "Launch" on the last page runs as the original
+user, so the program uses their Documents and Credential Manager. Before installing or
+uninstalling it stops running copies with taskkill. Uninstall keeps `Documents\reddit-miner` and
+says so. Not code-signed: SmartScreen warns on other PCs ("More info", then "Run anyway").
+
+Tested 2026-11-26 on this machine: the unpacked `Reddit Miner.exe` with a scratch data folder
+(no console, served the UI on a free port next to the dev copy on 8765, a second start exited
+and reused it, log written); `reddit-miner-cli.exe stats` works; Quit pressed in code on a real
+pystray icon returned in about 3 s and released the lock. The user ran the wizard twice (fresh
+install, then over a running copy, which was stopped and replaced), saw the browser open and the
+tray icon, and Quit removed it (log says "Quitting", no process left). Uninstall removed the
+folder, both shortcuts and the Apps entry, showed the data note, and left the data file
+byte-identical. Not tested: another PC, a non-admin account, Windows 10, SmartScreen on a
+downloaded copy.
 
 ## Decisions made
 

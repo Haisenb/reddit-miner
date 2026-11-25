@@ -12,7 +12,16 @@ Data comes from the [Arctic Shift](https://github.com/ArthurHeitmann/arctic_shif
 
 ## Install and start
 
-Needs Python 3.12 (without uv: `py -3.12 -m venv .venv`, then `pip install -e ".[dev]"`).
+**On any Windows 10/11 PC (no Python needed):** run `RedditMiner-Setup-0.1.0.exe`, approve the
+administrator prompt and click through the wizard. It installs to Program Files with a Start
+menu entry and an optional desktop shortcut. Start "Reddit Miner": it opens in your browser and
+shows a teal "R" icon by the clock (maybe under the ^ arrow). Click the icon to open the UI
+again, right-click it for "Open data folder" and "Quit". Each Windows user's data lives in their
+own `Documents\reddit-miner`. Uninstall from Settings > Apps; your data folder is kept. The
+installer is not code-signed, so Windows SmartScreen may say "Windows protected your PC": click
+"More info", then "Run anyway".
+
+**From source** (for development): needs Python 3.12 (without uv: `py -3.12 -m venv .venv`, then `pip install -e ".[dev]"`).
 
 ```
 uv venv --python 3.12 .venv
@@ -108,6 +117,9 @@ chose; the sidebar says which. API keys live only in Windows Credential Manager.
 
 ## Windows program, tests, UI
 
-`packaging\build.bat` builds `dist\reddit-miner\` (PyInstaller); copy it to any Windows PC and
-double-click `reddit-miner.exe` (data in `Documents\reddit-miner`). `python -m pytest` runs every
+`packaging\build.bat` builds `dist\reddit-miner\` (PyInstaller) and from it the installer
+`dist\RedditMiner-Setup-<version>.exe` (Inno Setup 6: `winget install JRSoftware.InnoSetup`;
+packaging tools: `uv pip install --python .venv/Scripts/python.exe -e ".[package]"`). The
+program folder holds `Reddit Miner.exe` (no console, tray icon) and `reddit-miner-cli.exe`, the
+command line tool (`reddit-miner-cli.exe stats r/Bookkeeping`). `python -m pytest` runs every
 test without network access or real API keys. `cd frontend && npm run build` rebuilds the UI.

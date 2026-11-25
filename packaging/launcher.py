@@ -1,7 +1,8 @@
-"""Entry point of the packaged Windows program (see packaging/build.bat).
+"""Entry point of reddit-miner-cli.exe, the command line tool of the packaged Windows program
+(see packaging/reddit-miner.spec). The desktop program without a console is tray_app.py.
 
-Double-clicking reddit-miner.exe starts the web UI. With arguments it behaves like the
-command line tool, for example: reddit-miner.exe stats r/Bookkeeping
+With arguments it is the command line tool, for example: reddit-miner-cli.exe stats r/Bookkeeping
+Without arguments it starts the web UI in this console window.
 """
 
 import sys
