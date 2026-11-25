@@ -6,7 +6,7 @@ later instructions, summarised under "Decisions". Thread mode (AI analysis of on
 specified in `SPEC_THREAD_MODE.md` and built in five phases. User-facing documentation is
 `README.md`.
 
-## Status (2026-11-23)
+## Status (2026-11-25)
 
 | Milestone | State |
 |---|---|
@@ -20,11 +20,12 @@ specified in `SPEC_THREAD_MODE.md` and built in five phases. User-facing documen
 | Thread mode phase 1: URL parser, thread fetch, CLI, Thread tab step 1 | Done, committed |
 | Thread mode phase 1b: post images (detect, download, show, thread.md; vision slot in the spec) | Done, committed |
 | Thread mode phase 2: provider layer, keys, model list, Settings section, `ai test` | Done, committed |
-| Thread mode phase 3: vision, scan, awaiting_input, labels, verify, cache, budget, steps 2-3 UI | Done, committed; waiting for the user's go-ahead |
-| Thread mode phases 4-5 (aggregate/synthesize/report, integration and live proof) | Not started |
+| Thread mode phase 3: vision, scan, awaiting_input, labels, verify, cache, budget, steps 2-3 UI | Done, committed |
+| Thread mode phase 4: aggregate, synthesize, report, exports, Change goal, report tabs, history | Done, committed; waiting for the user's go-ahead |
+| Thread mode phase 5 (Analyze button on Threads, CLI, README, live proof, exe) | Not started |
 
-Next: thread mode phase 4 (aggregate, synthesize, report, exports, Change goal), after the
-user's go-ahead.
+Next: thread mode phase 5, after the user's go-ahead. It needs a real API key (the user's) for
+the live run on the example URL under a $0.25 cap.
 
 ## What exists
 
@@ -88,6 +89,22 @@ user's go-ahead.
     `GET /api/analyses/<id>`, `GET .../estimate?skip_low_value=`, `POST .../goal`,
     `POST .../budget`, `GET .../labels`; `GET /api/thread/<id>` lists the post's analyses.
   - UI: `frontend/src/screens/ThreadAnalysis.tsx` (steps 2 Scan and 3 Run).
+- Thread mode (phase 4, report), in `src/reddit_miner/analysis/`:
+  - `aggregate.py` every count, pure Python (formulas in its docstring and in report.md).
+  - `synthesize.py` + `prompts/thread_synthesize.md` pass 3: input is the computed tables,
+    the labels' one-line claims, goal and situation, never comment text; returns the answer,
+    reason clusters and argument topics/sides/resolved; ids checked.
+  - `report.py` builds report.json, renders report.md (Answer, Caveats, Stances, Outcomes and
+    reasons, Conditions, Arguments, Analytics, Method and coverage; every comment id is a link
+    to that comment), `report_for_llm.md`, writes the export folder, and `check_report()`
+    recomputes every section from labels.jsonl and checks every quote.
+  - `runner.write_report` (called at the end of `run_analyze`), `get_report`, `export`,
+    `change_goal`.
+  - Server: `GET /api/analyses/<id>/report` (report, markdown, LLM copy, export dir),
+    `POST /api/analyses/<id>/change-goal`, `POST /api/analyses/<id>/export` (opens the folder).
+  - UI: `frontend/src/screens/ThreadReport.tsx` (4. Report with tabs Answer, Stances,
+    Outcomes & conditions, Arguments, Analytics, Raw labels; Change goal, Export, Copy report
+    for LLM; 5. History).
 - Thread mode (phase 1b, post images):
   - `media.py`: `detect(raw)` (gallery, video thumbnail, direct image, preview fallback,
     crosspost parent), `fetch_media` (polite downloads, limits, statuses), `image_size`
@@ -97,9 +114,10 @@ user's go-ahead.
   - `tests/fixtures/arctic_media_posts.json`: real archive records (authors replaced) for
     1xyclzk (image), 1y1u2t0 and 100ffon (galleries, 100ffon with captions), 1y34c2q (video),
     1u4l9e (imgur image that is now removed).
-- `tests/` 285 tests, no network, no real credential store: engine, `test_compact.py`, `test_fetch_cap.py`,
+- `tests/` 306 tests, no network, no real credential store: engine, `test_compact.py`, `test_fetch_cap.py`,
   `test_thread_url.py`, `test_thread_fetch.py`, `test_thread_media.py`, `test_llm.py`,
-  `test_ai_api.py`, `test_analysis.py` (with `analysis_fakes.py`: a fake model that answers
+  `test_ai_api.py`, `test_aggregate.py` (every formula on a hand-built thread whose expected
+  numbers were worked out by hand), `test_report.py`, `test_analysis.py` (with `analysis_fakes.py`: a fake model that answers
   each pass from what it was sent and can misbehave on purpose),
   `test_safety.py`, `test_server.py`, and browser tests in `tests/ui/`.
   `tests/ui/take_screenshots.py` regenerates `docs/screenshots/`.
@@ -280,6 +298,40 @@ Thread mode:
   - Option chips use the scan's own option text as the goal: "<title>. <why>". A free goal
     text is supported by the API (`goal`) for the CLI; the UI offers only the options, as specced.
   - In the UI a comment id (c12) opens the reader at that comment.
+- Report (phase 4):
+  - Argument thread = a TOP-LEVEL comment and its subtree with at least 3 non-noise labelled
+    comments that dispute or correct (the spec says "a root comment plus its subtree"; using
+    top-level roots avoids nested duplicates). Participants and replies count non-noise
+    labelled comments (plus the root's author).
+  - "Disputes" always includes "corrects" (the argument threshold names both; the contested
+    score uses the same count). Contested score replies = direct replies that have a non-noise
+    label; comments with a score of 0 are not listed. Top lists hold 5 items.
+  - Outcomes without an entity are not in outcomes_by_entity; not_tried and none are not
+    outcomes. A condition row is (condition, the comment's outcome entity); its outcome counts
+    count each comment once; the name shown is the most common spelling.
+  - Reason clusters from the model are recounted: a cluster keeps only ids that really have
+    that entity and outcome, each id once; the rest become "other reasons". Argument sides keep
+    only ids inside the thread; total_score is computed.
+  - Unknown ids/eids in the answer, clusters and argument notes are removed and counted in a
+    warning (`ids_dropped`).
+  - Health/money/legal: the model sets `topic_kind`; Python then puts a fixed caveat first,
+    with the computed personal-experience and opinion counts. The prompt tells the model to
+    describe what commenters report, never to advise.
+  - report.json also holds `entities`, `meta.comments` (cid -> Reddit id), `meta.tree` and
+    `meta.llm_groupings`, so `check_report()` can recompute everything from labels.jsonl,
+    which holds each label with its comment text, score, parent and reply count.
+  - Change goal makes a NEW analysis (settings.based_on = the old id) with the same scan,
+    entities, models and budget; all its labels come from the cache, so its cost is the answer
+    only. History lists it as "new goal for N". A failed answer can be resumed: labels are not
+    redone.
+  - Export folder `exports/<sub>/analyses/<post_id>_<analysis_id>/`: report.json, report.md,
+    report_for_llm.md, labels.jsonl, thread.md (its image links point to
+    `../<post_id>/media/`). Files are written when the analysis finishes; Export rewrites them
+    and opens the folder.
+  - Analyses finished before phase 4 stay "labelled" without a report; Change goal on them
+    writes one.
+  - The sentiment chart needs an explicit key order: JavaScript puts "0", "1", "2" before
+    "-2", "-1".
 - SPEC_THREAD_MODE.md now has a fourth model slot "vision" and a "Post images" section for
   phase 3 (one cached structured description per image, appended to the post text for scan,
   label and synthesize; a clear warning when no vision model is set).
@@ -309,6 +361,11 @@ Thread mode:
   "Raise cap and resume" finishing with 50 labels reused. Not run against a real model yet (no
   key entered). Screenshots `docs/screenshots/thread/3-*.jpg`. The local fake counts a base64
   image as text tokens, so its costs are far higher than a real provider's.
+- Phase 4 (2026-11-25): same setup (local fake model, real example post). Analysis 3 ran to a
+  report; Change goal made analysis 4 for $0.0024 (answer only) against $0.0085; the export of
+  analysis 4 passed `check_report` (197 labels, 197 quotes, no problems). All tabs, Change goal
+  and History checked in the browser; screenshots `docs/screenshots/thread/4-*.jpg`. Not run
+  against a real model yet.
 
 ## Known limits and things not verified
 

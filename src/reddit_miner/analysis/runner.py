@@ -3,7 +3,9 @@
     create()       -> status scanning; the models, prices and settings are fixed here
     run_scan()     -> vision (if the post has images) + scan -> status awaiting_input
     set_goal()     -> the user's option or own goal, and situation -> status labelling
-    run_analyze()  -> labels -> status labelled (the report follows in phase 4)
+    run_analyze()  -> labels -> aggregate -> synthesize -> report -> status done
+    change_goal()  -> a new analysis that reuses the scan and every label: only the answer
+                      is paid for
 
 Costs are added up per step in `analyses.cost`. A budget stop leaves status paused_budget;
 set_budget() raises the cap and the job is resumed.
@@ -24,8 +26,13 @@ from ..llm.openai_compat import OpenAICompatibleProvider
 from ..llm.presets import SLOTS, label as provider_label
 from ..llm.pricing import ModelInfo
 from ..llm.provider import Provider, Usage
+from ..config import load_config
+from ..fetch_thread import summary
+from . import aggregate
 from . import label as label_pass
+from . import report as report_mod
 from . import scan as scan_pass
+from . import synthesize as synth_pass
 from . import vision
 from .budget import Budget, BudgetReached
 from .context import ThreadContext
@@ -331,10 +338,15 @@ def label_estimate(conn: sqlite3.Connection, home: Path, analysis_id: int,
     model = a["models"]["label"]
     skip = a["settings"]["skip_low_value"] if skip_low_value is None else skip_low_value
     p = label_pass.plan(ctx, model, info_of(a["models"], model), skip, conn, entities)
+    synth = synth_pass.estimate_before_labels(len(p["targets"]),
+                                              info_of(a["models"], a["models"]["synthesize"]))
+    total = None if p["usd"] is None or synth["usd"] is None else round(p["usd"] + synth["usd"],
+                                                                         6)
     return {"model": model, "to_label": len(p["targets"]), "cached": len(p["cached"]),
             "skipped_low_value": len(p["skipped"]), "new": len(p["todo"]),
             "batches": len(p["batches"]), "input_tokens": p["input_tokens"],
             "output_tokens": p["output_tokens"], "usd": p["usd"],
+            "synthesize": synth, "total_usd": total,
             "spent": a["cost"]["usd"], "budget": a["budget"],
             "skip_low_value": skip}
 
@@ -382,7 +394,98 @@ def run_analyze(conn: sqlite3.Connection, home: Path, analysis_id: int, *,
         f"the cache); skipped {c['skipped_low_value']:,} as low value; "
         f"{c['quotes_nulled']} quote(s) nulled, {c['labels_dropped_bad_id']} label(s) with an "
         "unknown id dropped.")
+    return write_report(conn, home, analysis_id, log=log, progress=progress)
+
+
+def write_report(conn: sqlite3.Connection, home: Path, analysis_id: int, *,
+                 log: Callable[[str], None] = lambda s: None,
+                 progress: Callable[[dict], None] = lambda p: None) -> dict:
+    """Aggregate, synthesize (one model call), build and export the report."""
+    a = get(conn, analysis_id)
+    models = a["models"]
+    ctx, entities = _context(conn, home, a)
+    rows = labels(conn, home, analysis_id)
+    tree = {n.cid: n.parent for n in ctx.nodes}
+    computed = synth_pass.with_members(aggregate.build(rows, tree, entities.items), rows,
+                                       tree)
+    post = {**ctx.post, "main_claim": (a["scan"] or {}).get("post_main_claim")}
+    text = synth_pass.build_input(computed, rows, entities.items, a["goal"], post,
+                                  a["coverage"] or {})
+    budget = _budget(a)
+    progress({"step": "synthesize", "percent": 100.0, "usd": budget.spent,
+              "budget": budget.cap})
+    log("Writing the answer")
+    provider = make_provider(home, models)
+    _update(conn, analysis_id, status="synthesizing")
+    try:
+        synthesis, usage, warnings = synth_pass.run(
+            provider, text, info_of(models, models["synthesize"]), budget, rows, entities.items,
+            computed["argument_threads"])
+    except BudgetReached:
+        _update(conn, analysis_id, status="paused_budget")
+        raise
+    except Exception as exc:
+        add_cost(conn, analysis_id, "synthesize", getattr(exc, "usage", Usage()))
+        raise
+    finally:
+        if hasattr(provider, "close"):
+            provider.close()
+    add_cost(conn, analysis_id, "synthesize", usage)
+    add_warnings(conn, analysis_id, warnings)
+    a = get(conn, analysis_id)
+    info = summary(conn, a["post_id"])
+    images = vision.post_images(conn, home, a["post_id"])
+    report = report_mod.build(
+        analysis=a, post=info["post"], labels=rows, tree=tree, entities=entities.items,
+        synthesis=synthesis, coverage=a["coverage"] or {},
+        archive_utc=info["stats"]["archive_retrieved_utc"],
+        images={"in_post": len(images), "described": len(ctx.images),
+                "ignored_no_vision_model": len(images) if images and not models.get("vision")
+                else 0})
+    conn.execute("INSERT INTO analysis_reports (analysis_id, report, created) VALUES (?,?,?)",
+                 (analysis_id, json.dumps(report, ensure_ascii=False), now_ts()))
+    conn.commit()
+    out = report_mod.write_export(conn, load_config(home), report, rows)
+    _update(conn, analysis_id, status="done")
+    log(f"Report written to {out}")
     return get(conn, analysis_id)
+
+
+def get_report(conn: sqlite3.Connection, analysis_id: int) -> dict | None:
+    row = conn.execute("SELECT report FROM analysis_reports WHERE analysis_id=? ORDER BY rowid "
+                       "DESC LIMIT 1", (analysis_id,)).fetchone()
+    return json.loads(row["report"]) if row else None
+
+
+def export(conn: sqlite3.Connection, home: Path, analysis_id: int) -> Path:
+    report = get_report(conn, analysis_id)
+    if report is None:
+        raise AnalysisError("This analysis has no report yet.")
+    return report_mod.write_export(conn, load_config(home), report,
+                                   labels(conn, home, analysis_id))
+
+
+def change_goal(conn: sqlite3.Connection, analysis_id: int, *, option_id: str | None = None,
+                text: str | None = None, situation: str | None = None) -> dict:
+    """A new analysis with the same scan, entities, models and settings and a new goal. Its
+    labels all come from the cache, so it pays only for the answer."""
+    old = get(conn, analysis_id)
+    if old is None:
+        raise AnalysisError("That analysis does not exist.")
+    if not old["scan"]:
+        raise AnalysisError("This analysis has no scan yet.")
+    now = now_ts()
+    settings = {**old["settings"], "based_on": analysis_id}
+    cur = conn.execute(
+        "INSERT INTO analyses (post_id, created, goal, models, status, budget, cost, scan, "
+        "entities, settings, warnings, updated) VALUES (?,?,?,?, 'awaiting_input', ?,?,?,?,?,?,?)",
+        (old["post_id"], now, json.dumps(old["goal"]), json.dumps(old["models"]), old["budget"],
+         json.dumps(empty_cost()), json.dumps(old["scan"]), json.dumps(old["entities"]),
+         json.dumps(settings), json.dumps(old["warnings"]), now))
+    conn.commit()
+    return set_goal(conn, cur.lastrowid, option_id=option_id, text=text,
+                    situation=old["goal"].get("user_situation") if situation is None
+                    else situation)
 
 
 def labels(conn: sqlite3.Connection, home: Path, analysis_id: int) -> list[dict]:
@@ -395,5 +498,7 @@ def labels(conn: sqlite3.Connection, home: Path, analysis_id: int) -> list[dict]
     for node in ctx.nodes:
         if node.cid in found:
             out.append({**found[node.cid], "comment_id": node.reddit_id, "score": node.score,
-                        "author": node.author, "is_op": node.is_op})
+                        "reply_count": node.reply_count, "parent": node.parent,
+                        "depth": node.depth, "author": node.author, "is_op": node.is_op,
+                        "text": node.text})
     return out

@@ -252,7 +252,7 @@ def comment_url(sub: str, post_id: str, comment_id: str) -> str:
     return f"https://www.reddit.com/r/{sub}/comments/{post_id}/_/{comment_id}/"
 
 
-def thread_markdown(info: dict, tree: list[dict]) -> str:
+def thread_markdown(info: dict, tree: list[dict], media_prefix: str = "media/") -> str:
     """The readable thread: post, then every comment indented by depth."""
     p, s = info["post"], info["stats"]
     lines = [
@@ -289,7 +289,7 @@ def thread_markdown(info: dict, tree: list[dict]) -> str:
             if m["status"] == "ok":
                 size = f"{m['width']}x{m['height']}, " if m["width"] and m["height"] else ""
                 name = Path(m["local_path"]).name
-                lines.append(f"{m['position']}. ![{m['caption'] or what}](media/{name}){caption}"
+                lines.append(f"{m['position']}. ![{m['caption'] or what}]({media_prefix}{name}){caption}"
                              f" ({size}source: {m['downloaded_from']})")
             else:
                 lines.append(f"{m['position']}. {what}{caption}: {m['status_text']}"

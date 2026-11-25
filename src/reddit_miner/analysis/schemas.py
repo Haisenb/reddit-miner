@@ -197,3 +197,52 @@ class Label(BaseModel):
 
 class LabelBatch(BaseModel):
     labels: list[Label]
+
+
+# ---- pass 3: synthesize --------------------------------------------------------------------------
+
+class BestFit(BaseModel):
+    eid: str
+    why: str
+    support_cids: list[str] = Field(default_factory=list)
+    against_cids: list[str] = Field(default_factory=list)
+    confidence: Literal["low", "medium", "high"] = "low"
+    confidence_reason: str = ""
+    _c = field_validator("confidence", mode="before")(lambda cls, v: _norm(v) or "low")
+
+
+class AnswerPart(BaseModel):
+    summary: str
+    best_fit_for_situation: list[BestFit] = Field(default_factory=list)
+    what_would_change_this: str = ""
+    caveats: list[str] = Field(default_factory=list)
+
+
+class ReasonCluster(BaseModel):
+    eid: str
+    outcome: Literal["benefited", "no_benefit", "mixed", "adverse"]
+    label: str
+    cids: list[str]
+    _o = field_validator("outcome", mode="before")(lambda cls, v: _norm(v))
+
+
+class Side(BaseModel):
+    position: str
+    cids: list[str]
+
+
+class ArgumentNote(BaseModel):
+    root_cid: str
+    topic: str
+    sides: list[Side] = Field(default_factory=list)
+    resolved: Literal["no", "one_side_conceded", "unclear"] = "unclear"
+    _r = field_validator("resolved", mode="before")(lambda cls, v: _norm(v) or "unclear")
+
+
+class SynthesisResult(BaseModel):
+    topic_kind: Literal["health", "money", "legal", "other"] = "other"
+    answer: AnswerPart
+    reason_clusters: list[ReasonCluster] = Field(default_factory=list)
+    arguments: list[ArgumentNote] = Field(default_factory=list)
+    _t = field_validator("topic_kind", mode="before")(
+        lambda cls, v: _norm(v) if _norm(v) in ("health", "money", "legal") else "other")

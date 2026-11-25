@@ -482,7 +482,7 @@ export interface Analysis {
   cost: AnalysisCost;
   scan: ScanResultView | null;
   entities: { eid: string; name: string; type: string; aliases: string[] }[] | null;
-  settings: { skip_low_value: boolean; parallel_batches: number };
+  settings: { skip_low_value: boolean; parallel_batches: number; based_on?: number };
   coverage: AnalysisCoverage | null;
   warnings: string[];
   scan_job: Job | null;
@@ -516,6 +516,8 @@ export interface LabelEstimate extends StepEstimate {
   spent: number;
   budget: number;
   skip_low_value: boolean;
+  synthesize: StepEstimate;
+  total_usd: number | null;
 }
 
 export interface LabelView {
@@ -533,4 +535,51 @@ export interface LabelView {
   reply_relation: { to: string | null; type: string };
   sentiment: number;
   quote: string | null;
+}
+
+// ---- thread mode: the report ---------------------------------------------------------------
+
+export interface ReportItem { cid: string; score: number | null; claim: string; quote: string | null }
+
+export interface Report {
+  meta: {
+    analysis_id: number;
+    post: { title: string; url: string; subreddit: string; post_id: string };
+    goal: { option_id: string | null; text: string | null; user_situation: string | null };
+    coverage: AnalysisCoverage & { noise: number };
+    archive_snapshot_utc: number | null;
+    models: { scan: string | null; label: string | null; synthesize: string | null; vision: string | null };
+    provider: string;
+    cost: AnalysisCost;
+    images: { in_post: number; described: number; ignored_no_vision_model: number };
+    topic_kind: string;
+    created_utc: number;
+    warnings: string[];
+    comments: Record<string, string>;
+  };
+  entities: { eid: string; name: string; type: string }[];
+  answer: {
+    summary: string;
+    best_fit_for_situation: { eid: string; why: string; support_cids: string[]; against_cids: string[]; confidence: string; confidence_reason: string }[];
+    what_would_change_this: string;
+    caveats: string[];
+  };
+  stance_by_entity: { eid: string; name: string; for: number; against: number; mixed: number; neutral: number; total: number; personal_experience: number; top_for: ReportItem[]; top_against: ReportItem[] }[];
+  outcomes_by_entity: { eid: string; name: string; benefited: number; no_benefit: number; mixed: number; adverse: number; total: number; reasons: { label: string; outcome: string; count: number; cids: string[] }[] }[];
+  condition_matrix: { condition: string; eid: string | null; benefited: number; no_benefit: number; mixed: number; adverse: number; role_counts: Record<string, number>; cids: string[] }[];
+  argument_threads: { root_cid: string; topic: string | null; participants: number; replies: number; disputes: number; agrees: number; sides: { position: string; cids: string[]; total_score: number }[]; resolved: string | null }[];
+  analytics: {
+    sentiment_distribution: Record<string, number>;
+    evidence_type_distribution: Record<string, number>;
+    mentions: { eid: string; name: string; type: string; comments: number; avg_sentiment: number }[];
+    most_upvoted_claims: Record<"for" | "against" | "benefited" | "no_benefit", ReportItem[]>;
+    most_contested: { cid: string; claim: string; contested_score: number; disputes: number; agrees: number; replies: number; score: number | null }[];
+  };
+}
+
+export interface ReportView {
+  report: Report;
+  markdown: string;
+  llm_copy: string;
+  export_dir: string;
 }

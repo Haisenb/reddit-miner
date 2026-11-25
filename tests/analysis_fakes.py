@@ -60,8 +60,12 @@ class SmartModel:
     """Answers vision, scan and label requests. Switches make it misbehave on purpose."""
 
     def __init__(self):
-        self.calls = {"vision": 0, "scan": 0, "label": 0}
-        self.bodies: dict[str, list[dict]] = {"vision": [], "scan": [], "label": []}
+        self.calls = {"vision": 0, "scan": 0, "label": 0, "synthesize": 0}
+        self.bodies: dict[str, list[dict]] = {"vision": [], "scan": [], "label": [],
+                                              "synthesize": []}
+        self.topic_kind = "health"
+        self.synth_junk = 0                   # answer the next N synthesize calls with junk
+        self.synth_bad_ids = False
         self.omit_once: set[str] = set()      # leave these ids out the first time
         self.omit_always: set[str] = set()
         self.unknown_id = False               # add a label for an id that was not sent
@@ -76,6 +80,8 @@ class SmartModel:
             return self.vision(body, user)
         if "You read one Reddit post" in system:
             return self.scan(body, user)
+        if "You write the answer part of a report" in system:
+            return self.synthesize(body, user)
         if "You label Reddit comments" in system or "could not be used" in json.dumps(
                 body["messages"][-1]):
             return self.label(body, body["messages"][1]["content"])
@@ -114,6 +120,37 @@ class SmartModel:
                 {"id": "c", "title": "Nothing real", "why": "invented", "evidence_cids":
                  ["c998"]}],
             "clarifying_question": "What do you want to improve?", "default_option": "b"})
+
+    def synthesize(self, body, user):
+        self.calls["synthesize"] += 1
+        self.bodies["synthesize"].append(body)
+        if self.synth_junk:
+            self.synth_junk -= 1
+            return "no"
+        reasons = re.findall(r"^  (c\d+) (e\d+) (\w+): ", user, re.M)
+        groups: dict = {}
+        for cid, eid, outcome in reasons:
+            groups.setdefault((eid, outcome), []).append(cid)
+        clusters = [{"eid": e, "outcome": o, "label": f"{o} as reported", "cids": c}
+                    for (e, o), c in groups.items()]
+        support = re.findall(r"^  for (c\d+) ", user, re.M)
+        roots = re.findall(r"^THREAD root_cid (c\d+)", user, re.M)
+        extra = ["c9999"] if self.synth_bad_ids else []
+        return json.dumps({
+            "topic_kind": self.topic_kind,
+            "answer": {"summary": "Commenters who tried the stack mostly report a benefit.",
+                       "best_fit_for_situation": [
+                           {"eid": "e1", "why": "most reports are positive",
+                            "support_cids": support[:2] + extra, "against_cids": [],
+                            "confidence": "medium", "confidence_reason": "see the table"}]
+                       + ([{"eid": "e404", "why": "x", "support_cids": [],
+                            "against_cids": [], "confidence": "low",
+                            "confidence_reason": ""}] if self.synth_bad_ids else []),
+                       "what_would_change_this": "More reports from people with poor sleep.",
+                       "caveats": ["Small sample."]},
+            "reason_clusters": clusters,
+            "arguments": [{"root_cid": r, "topic": "Is it worth it", "resolved": "unclear",
+                           "sides": [{"position": "yes", "cids": [r]}]} for r in roots]})
 
     def label(self, body, user):
         self.calls["label"] += 1

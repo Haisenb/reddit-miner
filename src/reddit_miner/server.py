@@ -657,6 +657,52 @@ def create_app(home: Path | None = None, start_worker: bool = True,
                 raise analysis_error(exc) from None
             return analysis_view(conn, a)
 
+    @app.get("/api/analyses/{analysis_id}/report")
+    def analysis_report(analysis_id: int):
+        from .analysis import report as report_mod
+        with database() as conn:
+            a = load_analysis(conn, analysis_id)
+            report = analysis.get_report(conn, analysis_id)
+            if report is None:
+                raise UserError("This analysis has no report yet.", a["status"], 404)
+            rows = analysis.labels(conn, home, analysis_id)
+        return {"report": report, "markdown": report_mod.render_markdown(report),
+                "llm_copy": report_mod.render_llm_copy(report, rows),
+                "export_dir": str(report_mod.export_dir(load_config(home), report))}
+
+    @app.post("/api/analyses/{analysis_id}/change-goal")
+    def analysis_change_goal(analysis_id: int, body: GoalBody):
+        """A new analysis with the same scan and labels and a new goal: only the answer is
+        paid for."""
+        with database() as conn:
+            a = load_analysis(conn, analysis_id)
+            if jobs.active_thread_job(conn, a["post_id"]):
+                raise UserError("This post already has a job in progress.", None, 409)
+            try:
+                new = analysis.change_goal(conn, analysis_id, option_id=body.option_id,
+                                           text=body.goal, situation=body.situation)
+            except analysis.AnalysisError as exc:
+                raise analysis_error(exc) from None
+            sub = conn.execute("SELECT subreddit FROM posts WHERE id=?",
+                               (a["post_id"],)).fetchone()["subreddit"]
+            jobs.create_job(conn, "thread_analyze", sub, {"post_id": a["post_id"],
+                                                          "analysis_id": new["id"]})
+            view = analysis_view(conn, new)
+        worker.wake()
+        return view
+
+    @app.post("/api/analyses/{analysis_id}/export")
+    def analysis_export(analysis_id: int, open_folder_after: bool = True):
+        with database() as conn:
+            load_analysis(conn, analysis_id)
+            try:
+                out = analysis.export(conn, home, analysis_id)
+            except analysis.AnalysisError as exc:
+                raise analysis_error(exc) from None
+        if open_folder_after:
+            open_folder(out)
+        return {"dir": str(out), "files": sorted(f.name for f in out.iterdir())}
+
     @app.get("/api/analyses/{analysis_id}/labels")
     def analysis_labels(analysis_id: int):
         with database() as conn:

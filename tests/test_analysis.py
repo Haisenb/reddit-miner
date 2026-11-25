@@ -211,7 +211,7 @@ def test_scan_then_labels_with_verification_and_coverage(conn, cfg, home, server
     runner.set_goal(conn, aid, option_id="a", situation="I sleep badly")
     a = runner.run_analyze(conn, home, aid)
     c = a["coverage"]
-    assert a["status"] == "labelled"
+    assert a["status"] == "done"
     assert (c["comments_total"], c["to_label"], c["labelled"], c["skipped_low_value"]) == \
         (15, 14, 14, 1)
     assert c["labels_dropped_bad_id"] >= 1 and c["quotes_nulled"] == 1 and c["unlabelled"] == 0
@@ -310,7 +310,7 @@ def test_budget_pauses_keeps_labels_and_resumes(conn, cfg, home, server, monkeyp
         runner.set_budget(conn, aid, a["cost"]["usd"] / 2)
     runner.set_budget(conn, aid, 100)
     a = runner.run_analyze(conn, home, aid)
-    assert a["status"] == "labelled" and a["coverage"]["labelled"] == 14
+    assert a["status"] == "done" and a["coverage"]["labelled"] == 14
     assert model.calls["label"] == 5                                   # nothing labelled twice
     assert a["coverage"]["from_cache"] == first * 3
 
@@ -438,7 +438,7 @@ def test_api_scan_awaits_input_then_analyzes(home, cfg, conn, server, monkeypatc
         assert job["status"] == "done", job
         assert client.get(f"/api/jobs/{a['scan_job']['id']}").json()["status"] == "done"
         detail = client.get(f"/api/analyses/{a['id']}").json()
-        assert detail["status"] == "labelled" and detail["coverage"]["labelled"] == 14
+        assert detail["status"] == "done" and detail["coverage"]["labelled"] == 14
         assert detail["goal"]["option_id"] is None and detail["goal"]["user_situation"] == \
             "night shifts"
         labels = client.get(f"/api/analyses/{a['id']}/labels").json()["labels"]

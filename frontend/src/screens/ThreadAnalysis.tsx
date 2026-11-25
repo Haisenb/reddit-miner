@@ -1,11 +1,13 @@
 // Thread mode steps 2 and 3: scan (with its cost first), choose what to learn, then label the
-// comments with a live progress bar, the cost so far against the cap, pause and resume.
+// comments and write the answer, with a live progress bar, the cost so far against the cap,
+// pause and resume. Steps 4 and 5 (report, history) are in ThreadReport.tsx.
 
 import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, Pause, Play, Plus, ScanSearch, Sparkles, Square } from "lucide-react";
+import { HistoryCard, ReportCard } from "./ThreadReport";
 import {
   get, post, toApiError, type Analysis, type ApiError, type Job, type LabelEstimate,
-  type LabelView, type ScanEstimate,
+  type ScanEstimate,
 } from "../api";
 import { num } from "../lib/format";
 import { Badge, Button, Card, ConfirmDialog, cx, ErrorBox, Field, inputClass, Loading, Notice, Stat, useLoad } from "../ui";
@@ -30,6 +32,7 @@ export function ThreadAnalysis({ postId, analyses, onChanged, onOpenComment }: {
   const latest = analyses[0] ?? null;
   const [chosenId, setChosenId] = useState<number | null>(null);
   const [fresh, setFresh] = useState(false);          // the user asked for a new analysis
+  const [scanOpen, setScanOpen] = useState(false);
   useEffect(() => { setChosenId(null); setFresh(false); }, [postId]);
   const currentId = fresh ? null : chosenId ?? latest?.id ?? null;
 
@@ -42,15 +45,23 @@ export function ThreadAnalysis({ postId, analyses, onChanged, onOpenComment }: {
   const live = useLiveJob(job, () => { detail.reload(); onChanged(); });
   const liveJob = live.job ?? job;
 
+  const select = (id: number) => { setFresh(false); setScanOpen(false); setChosenId(id); onChanged(); };
+  const history = <HistoryCard analyses={analyses} current={currentId} onSelect={select} />;
+
   if (currentId === null) {
-    return <ScanStart postId={postId} onStarted={(id) => { setFresh(false); setChosenId(id); onChanged(); }}
-      onCancel={latest ? () => setFresh(false) : undefined} />;
+    return (
+      <>
+        <ScanStart postId={postId} onStarted={select} onCancel={latest ? () => setFresh(false) : undefined} />
+        {history}
+      </>
+    );
   }
   if (detail.error) return <Card title="2. Scan"><ErrorBox error={detail.error} onRetry={detail.reload} /></Card>;
   if (!a) return <Card title="2. Scan"><Loading label="Loading the analysis" /></Card>;
 
   const scanning = a.status === "scanning" || (liveJob?.kind === "thread_scan" && isActive(liveJob));
   const labelling = liveJob?.kind === "thread_analyze";
+  const finished = a.status === "done";
 
   return (
     <>
@@ -64,24 +75,35 @@ export function ThreadAnalysis({ postId, analyses, onChanged, onOpenComment }: {
           {scanning || (liveJob?.kind === "thread_scan" && liveJob.status !== "awaiting_input" && liveJob.status !== "done") ? (
             <JobProgress job={liveJob} analysis={a} onChanged={() => { detail.reload(); onChanged(); }} />
           ) : null}
-          {a.scan ? (
+          {a.scan && finished && !scanOpen ? (
+            <div className="flex flex-col gap-2">
+              <p className="text-sm text-ink">{a.scan.post_summary}</p>
+              <button type="button" className="inline-flex w-fit items-center gap-1.5 text-sm font-medium text-muted hover:text-ink" aria-expanded={false} onClick={() => setScanOpen(true)}>
+                <ChevronRight size={15} aria-hidden="true" /> Show the scan and the options
+              </button>
+            </div>
+          ) : null}
+          {a.scan && (!finished || scanOpen) ? (
             <ScanResult analysis={a} editable={a.status === "awaiting_input"} onOpenComment={onOpenComment}
               onStarted={() => { detail.reload(); onChanged(); }} />
           ) : null}
         </div>
       </Card>
 
-      {labelling || ["labelling", "paused_budget", "labelled", "done"].includes(a.status) ? (
+      {labelling || ["labelling", "synthesizing", "paused_budget", "labelled", "done", "failed"].includes(a.status) && a.goal.text ? (
         <Card title="3. Run" description={a.goal.text ? `Goal: ${a.goal.text}` : undefined}
           actions={liveJob ? <StatusBadge status={liveJob.status} /> : undefined}>
           <div className="flex flex-col gap-5">
             {liveJob && liveJob.kind === "thread_analyze" && liveJob.status !== "done" ? (
               <JobProgress job={liveJob} analysis={a} onChanged={() => { detail.reload(); onChanged(); }} />
             ) : null}
-            {a.status === "labelled" || a.status === "done" ? <LabelSummary analysis={a} onOpenComment={onOpenComment} /> : null}
+            {a.coverage && (a.status === "labelled" || finished) ? <LabelSummary analysis={a} /> : null}
           </div>
         </Card>
       ) : null}
+
+      {finished ? <ReportCard analysis={a} onOpenComment={onOpenComment} onNewAnalysis={select} /> : null}
+      {history}
     </>
   );
 }
@@ -251,7 +273,8 @@ function ScanResult({ analysis: a, editable, onOpenComment, onStarted }: {
             <p className="text-sm text-ink" data-testid="label-estimate">
               Labelling {num(est.data.to_label)} comments{est.data.cached ? ` (${num(est.data.cached)} already labelled, reused for free)` : ""}
               {est.data.skipped_low_value ? `; ${num(est.data.skipped_low_value)} skipped as low value` : ""}.{" "}
-              {est.data.batches > 0 ? `${num(est.data.batches)} batch${est.data.batches === 1 ? "" : "es"}, about ${num(est.data.input_tokens)} input and ${num(est.data.output_tokens)} output tokens: ${usd(est.data.usd)}. ` : "No new model calls are needed. "}
+              {est.data.batches > 0 ? `${num(est.data.batches)} batch${est.data.batches === 1 ? "" : "es"}, about ${num(est.data.input_tokens)} input and ${num(est.data.output_tokens)} output tokens: ${usd(est.data.usd)}. ` : "No new labels are needed. "}
+              Then the answer: about {usd(est.data.synthesize.usd)}. Total about {usd(est.data.total_usd)}.{" "}
               Spent so far {usd(est.data.spent)} of the {usd(est.data.budget)} cap.
             </p>
           ) : est.loading ? <Loading label="Estimating" lines={1} /> : null}
@@ -290,7 +313,8 @@ function JobProgress({ job, analysis: a, onChanged }: { job: Job | null; analysi
   const step = job.status === "queued" ? waitingText(job)
     : stopping ? (job.control === "cancel" ? "Cancelling after the current batch" : "Pausing after the current batch")
     : job.status === "running" ? (p.step === "vision" ? "Describing the images" : p.step === "scan" ? "Scanning the thread"
-      : p.step === "label" ? `Labelling: batch ${num(p.batches_done)} of ${num(p.batches_total)}` : "Starting")
+      : p.step === "label" ? `Labelling: batch ${num(p.batches_done)} of ${num(p.batches_total)}`
+      : p.step === "synthesize" ? "Writing the answer" : "Starting")
     : budgetPause ? "Paused: the budget cap is reached" : job.status === "paused" ? "Paused"
     : job.status === "failed" ? "Stopped with an error" : job.status === "cancelled" ? "Cancelled" : "Finished";
 
@@ -372,11 +396,8 @@ function JobProgress({ job, analysis: a, onChanged }: { job: Job | null; analysi
   );
 }
 
-function LabelSummary({ analysis: a, onOpenComment }: { analysis: Analysis; onOpenComment: (id: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const labels = useLoad(() => (open ? get<{ labels: LabelView[] }>(`/api/analyses/${a.id}/labels`) : Promise.resolve(null)), `labels-${a.id}-${open}`);
+function LabelSummary({ analysis: a }: { analysis: Analysis }) {
   const c = a.coverage;
-  const names = useMemo(() => Object.fromEntries((a.entities ?? []).map((e) => [e.eid, e.name])), [a.entities]);
   if (!c) return null;
   return (
     <div className="flex flex-col gap-4">
@@ -391,45 +412,6 @@ function LabelSummary({ analysis: a, onOpenComment }: { analysis: Analysis; onOp
         {c.unlabelled ? `; ${num(c.unlabelled)} could not be labelled${c.failed_batches ? ` (${num(c.failed_batches)} batch${c.failed_batches === 1 ? "" : "es"} failed)` : ""}` : ""}.
         {" "}Quotes that were not exact copies of the comment were removed.
       </p>
-      <div>
-        <button type="button" className="inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-ink" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-          <ChevronRight size={15} className={cx("transition-transform", open && "rotate-90")} aria-hidden="true" />
-          {open ? "Hide the labels" : "Show the labels"}
-        </button>
-        {open ? (
-          <div className="mt-3 max-h-[480px] overflow-auto rounded-md border border-line">
-            {labels.loading && !labels.data ? <div className="p-4"><Loading label="Loading labels" /></div> : null}
-            {labels.error ? <div className="p-4"><ErrorBox error={labels.error} onRetry={labels.reload} /></div> : null}
-            {labels.data ? (
-              <table className="w-full text-[13px]">
-                <thead className="sticky top-0 bg-surface">
-                  <tr className="border-b border-line text-left text-[12px] uppercase tracking-wide text-faint">
-                    <th scope="col" className="px-3 py-2 font-medium">Comment</th>
-                    <th scope="col" className="px-3 py-2 font-medium">Claim</th>
-                    <th scope="col" className="px-3 py-2 font-medium">Type</th>
-                    <th scope="col" className="px-3 py-2 font-medium">Stances</th>
-                    <th scope="col" className="px-3 py-2 font-medium">Quote</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {labels.data.labels.map((l) => (
-                    <tr key={l.comment_id} className="align-top">
-                      <td className="px-3 py-2">
-                        <button type="button" className="font-mono text-[12px] text-accent-ink underline underline-offset-2" onClick={() => onOpenComment(l.comment_id)}>{l.cid}</button>
-                        <div className="text-[11px] text-faint">↑{num(l.score)}</div>
-                      </td>
-                      <td className="px-3 py-2 text-ink">{l.claim}{l.relevance !== "on_topic" ? <span className="ml-1"><Badge>{l.relevance.replace(/_/g, " ")}</Badge></span> : null}</td>
-                      <td className="px-3 py-2 text-muted">{l.evidence_type.replace(/_/g, " ")}</td>
-                      <td className="px-3 py-2 text-muted">{l.stances.map((s) => `${names[s.eid] ?? s.eid}: ${s.position}`).join(", ") || "none"}</td>
-                      <td className="px-3 py-2 italic text-muted">{l.quote ? `"${l.quote}"` : "none"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
     </div>
   );
 }
