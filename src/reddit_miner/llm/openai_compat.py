@@ -23,7 +23,7 @@ from pydantic import BaseModel, ValidationError
 from .. import __version__
 from . import keys
 from . import settings as ai_settings
-from .presets import label
+from .presets import PRESETS, label
 from .pricing import ModelInfo, est_tokens
 from .provider import (LLMError, Provider, StructuredOutputError, Usage, extract_json,
                        image_count, schema_instruction, strip_reasoning, text_of)
@@ -178,6 +178,7 @@ class OpenAICompatibleProvider(Provider):
                       "max_tokens": max_tokens or DEFAULT_MAX_TOKENS}
         if self.provider_id == "openrouter":
             body["usage"] = {"include": True}
+        body.update(PRESETS.get(self.provider_id, {}).get("extra_body") or {})
         if mode == "json_schema":
             body["response_format"] = {"type": "json_schema", "json_schema": {
                 "name": schema_model.__name__, "schema": schema_model.model_json_schema(),

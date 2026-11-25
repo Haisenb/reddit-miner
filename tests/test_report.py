@@ -122,6 +122,24 @@ def test_tampering_is_caught_by_the_check(conn, cfg, done):
     assert any("labels.jsonl has 13" in p for p in report_mod.check_report(report, fewer))
 
 
+def test_comment_ids_in_the_answer_text_become_links(conn, done):
+    a, model, llm = done
+    report = runner.get_report(conn, a["id"])
+    report["answer"]["summary"] = "Most agree (c1, c3); c999 is not a comment."
+    md = report_mod.render_markdown(report)
+    answer = md.split("## Answer")[1].split("## Caveats")[0]
+    assert "([c1](https://www.reddit.com/r/testsub/comments/tp1abc/_/c01/), [c3](" in answer
+    assert "c999 is not a comment" in answer
+
+
+def test_internal_entity_ids_are_removed_from_the_text():
+    entities = [{"eid": "e3", "name": "KW-6356"}, {"eid": "e30", "name": "Everychem"},
+                {"eid": "e1", "name": "Semax"}]
+    text = "e3 KW-6356 helps; e30 Everychem sells it; Semax (e1) too, unlike e1 alone. e12 stays."
+    assert report_mod.strip_eids(text, entities) == \
+        "KW-6356 helps; Everychem sells it; Semax too, unlike Semax alone. e12 stays."
+
+
 def test_synthesis_ids_are_verified():
     labels = [{"cid": "c1"}, {"cid": "c2"}]
     entities = [{"eid": "e1", "name": "X"}]

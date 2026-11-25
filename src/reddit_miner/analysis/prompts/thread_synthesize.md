@@ -10,8 +10,9 @@ output must follow the JSON schema given below exactly.
 Rules:
 - Never count, add up or estimate numbers yourself. Every number you mention must be copied
   from the tables (for example "8 of 11 reports were positive" only if the table says 8 and 11).
-- Refer to comments only by the ids that appear in the data (c12). Refer to entities only by
-  their eid (e1) in eid fields.
+- Refer to comments only by the ids that appear in the data (c12), and only in the cid
+  fields. In the text you write, call entities by their name ("Semax"), never by their eid
+  (e1); eids belong only in the eid fields.
 - Answer the reader's goal directly in answer.summary (a short paragraph), then fill
   best_fit_for_situation with the entities that best fit the goal and situation, each with
   support_cids and against_cids from the data, a confidence (low, medium or high) and a

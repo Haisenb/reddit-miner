@@ -19,6 +19,9 @@ PRESETS: dict[str, dict] = {
         "has_catalog": False,
         "json_mode": "json_object",
         "key_hint": "Create one at platform.deepseek.com/api_keys.",
+        # deepseek-flash thinks by default; its hidden reasoning counts against max_tokens and
+        # cut every long JSON answer short in the live run, so thinking is turned off
+        "extra_body": {"thinking": {"type": "disabled"}},
     },
     "gemini": {
         "label": "Gemini",

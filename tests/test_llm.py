@@ -236,6 +236,17 @@ def test_missing_key_and_missing_model_are_config_errors():
     assert info.value.kind == "config" and "vision model" in info.value.message
 
 
+def test_deepseek_calls_turn_thinking_off():
+    server, provider = make(provider_id="deepseek", json_mode="json_object")
+    server.reply(canned.good(GOOD))
+    provider.complete_json("s", "u", Answer, "scan")
+    assert server.requests[0]["thinking"] == {"type": "disabled"}
+    server2, provider2 = make()
+    server2.reply(canned.good(GOOD))
+    provider2.complete_json("s", "u", Answer, "scan")
+    assert "thinking" not in server2.requests[0]        # only the DeepSeek preset adds it
+
+
 def test_custom_servers_work_without_a_key():
     server, provider = make(provider_id="custom", api_key=None)
     server.reply("OK")

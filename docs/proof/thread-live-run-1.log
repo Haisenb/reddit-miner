@@ -1,0 +1,26 @@
+Scan estimate: $0.0086
+Describing the post's image(s) with the vision model
+Warning: The vision model could not describe the image(s), so they are ignored: The model's answer did not have the required shape, even after one retry. The reply was cut off: raise the output limit or use a model with more room.
+  0 image description(s) ready
+Scanning the thread
+Scan done: 5 options, 23 entities
+Goal: Which compounds do commenters actually rate or report benefiting from?. The thread has many personal endorsements and ranking disputes, especially around Semax, KW-6356, Piracetam, 9-Me-BC, and TAK-653.
+Labels: 242 comments (0 already labelled, 24 skipped as low value), 5 batch(es), $0.0465; the answer $0.0077. Total about $0.0542; spent so far $0.0252 of the $0.25 cap.
+Labels: 242 comments to label, 0 from the cache, 24 skipped as low value, 242 in 5 batch(es).
+  batch 1: 50 labels
+  batch 2 failed: The model's answer did not have the required shape, even after one retry. The reply was cut off: raise the output limit or use a model with more room.
+  batch 3 failed: The model's answer did not have the required shape, even after one retry. The reply was cut off: raise the output limit or use a model with more room.
+  batch 4 failed: The model's answer did not have the required shape, even after one retry. The reply was cut off: raise the output limit or use a model with more room.
+  batch 5 failed: The model's answer did not have the required shape, even after one retry. The reply was cut off: raise the output limit or use a model with more room.
+Labelled 50 of 242 comments (0 from the cache); skipped 24 as low value; 0 quote(s) nulled, 0 label(s) with an unknown id dropped.
+Writing the answer
+Report written to D:\reddit-miner\exports\nootopics\analyses\1xyclzk_1
+
+Analysis 1 done. Labelled 50 of 266; skipped 24 as low value.
+Cost $0.1492 (vision $0.0069, scan $0.0184, label $0.1131, synthesize $0.0109), 15 model calls.
+
+Across the labelled comments, the clearest positive personal signal is e3 KW-6356: it has 11 mentions at average sentiment 0.45, 5 personal-experience comments, and outcomes of 2 benefited and 3 mixed, with reports of all-day wakefulness but also sleep/tolerance problems. e11 Piracetam has 1 benefited personal report and is rated higher by several commenters (2 for, 1 against; 3 mentions, average sentiment 0.67), while e6 Adamax has 1 benefited report (3 mentions, average sentiment 1.0). e4 Semax is rated highly (3 for, 2 against, 1 mixed; 6 mentions, average sentiment 0.83), but its only labelled personal outcome is 1 no_benefit; e9 NSI-189 is also rated higher (2 for; 2 mentions, average sentiment 1.5) but has no outcome labels. e5 Selank and e10 J-147 each have 1 no_benefit outcome, and e8 intranasal insulin is mostly opposed on safety (8 against, 0 for; 16 mentions, average sentiment -0.5). The supplied tables contain no labelled stance/outcome data for e13 9-Me-BC or e17 TAK-653.
+
+Report: D:\reddit-miner\exports\nootopics\analyses\1xyclzk_1\report.md
+Show it: reddit-miner thread report 1
+exit 0

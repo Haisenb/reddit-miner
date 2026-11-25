@@ -23,26 +23,9 @@ specified in `SPEC_THREAD_MODE.md` and built in five phases. User-facing documen
 | Thread mode phase 3: vision, scan, awaiting_input, labels, verify, cache, budget, steps 2-3 UI | Done, committed |
 | Thread mode phase 4: aggregate, synthesize, report, exports, Change goal, report tabs, history | Done, committed |
 | Thread mode phase 5: Analyze button, CLI, README, proof script, screenshot script, exe rebuilt | Done, committed |
-| Thread mode phase 5: live proof on the example URL | Waiting for the user's OpenRouter key |
+| Thread mode phase 5: live proof on the example URL (DeepSeek, at the user's choice) | Done, committed |
 
-Next: the live proof. Needs the user's OpenRouter key in Windows Credential Manager (service
-`reddit-miner`, account `api-key:openrouter`). The user chose OpenRouter over the Gemini key
-that is already saved. Steps, all in D:\reddit-miner:
-1. Settings (or `llm.service.update`): provider openrouter, scan model
-   `deepseek/deepseek-v4-flash` ($0.09/$0.18 per M), vision `google/gemini-2.5-flash-lite`
-   ($0.10/$0.40), cache the OpenRouter model list (`GET /api/ai/models` or
-   `llm.pricing.load_catalog`). `reddit-miner ai test`.
-2. `reddit-miner thread analyze <example URL> --budget 0.25 --yes` (scans first, default option).
-3. `reddit-miner thread analyze <example URL> --option <another> --yes` (Change goal: label cost
-   must be 0).
-4. `python scripts/check_analysis.py <id>` for both analyses (recount, quotes, key on disk).
-5. Show report.md's head, the coverage line, the actual cost.
-6. Screenshots: copy `reddit_miner.db`, `config.yaml` and `exports/nootopics` to a scratch
-   folder (the user's own reddit-miner holds the lock on D:\reddit-miner) and run
-   `python tests/ui/take_thread_screenshots.py --home <copy> --post 1xyclzk --out
-   docs/screenshots/thread`.
-7. Rebuild the exe once more (`packaging\build.bat`): the build from 2026-11-25 predates the
-   last one-word message fix in `llm/openai_compat.py`.
+Thread mode is complete. Nothing is in progress; the next step is the user's review.
 
 ## What exists
 
@@ -362,9 +345,22 @@ Thread mode:
     (the spec's default is one model for all three); the vision model stays.
   - The CLI downloads the post first when it is not in the database.
   - README was rewritten to fit both modes in 113 lines.
-  - The packaged exe (rebuilt 2026-11-25, 40 MB) has the thread commands and the prompt files,
-    and reads Windows Credential Manager (checked with the saved Gemini key against a closed
-    local port, so nothing was sent). `build.bat` collects keyring.
+  - The packaged exe (rebuilt 2026-11-25 after the live run, about 40 MB) has the thread
+    commands and the prompt files, and reads Windows Credential Manager (checked with the saved
+    Gemini key against a closed local port, so nothing was sent). `build.bat` collects keyring.
+  - Live proof provider: the user chose DeepSeek (their key is saved; an OpenRouter key never
+    was). Model `deepseek-flash` for text and the image (it accepts images), prices set at
+    DeepSeek's PEAK rates ($0.30 in / $1.20 out per M) so the cap is never underestimated.
+  - DeepSeek's `deepseek-flash` thinks by default and its hidden reasoning counts against
+    max_tokens: in the first live run (analysis 1) the vision call and 4 of 5 label batches were
+    cut off ($0.149 spent, mostly reasoning). The DeepSeek preset now sends
+    `"thinking": {"type": "disabled"}` (presets.py `extra_body`); checked live: 13 instead of
+    66 output tokens for the same tiny answer. The vision call now gets max_tokens 8192.
+  - The answer must not show internal ids: the prompt says so and `report.strip_eids()` removes
+    "e3 KW-6356" / "KW-6356 (e3)" / lone "e3" from the answer text. Comment ids written in the
+    answer's prose become links in report.md and clickable ids in the UI.
+  - Analysis 1's 50 cached labels (made with thinking on) were removed before the proof run, so
+    analysis 2 is a genuine full run. Analysis 1 stays in History as the failed attempt.
   - The sentiment chart needs an explicit key order: JavaScript puts "0", "1", "2" before
     "-2", "-1".
 - SPEC_THREAD_MODE.md now has a fourth model slot "vision" and a "Post images" section for
@@ -384,6 +380,20 @@ Thread mode:
   1784x1222, 1.1 MB, from i.redd.it. Also live: 100ffon, 7 of 7 gallery images with
   captions; 1u4l9e, the imgur image reported as removed. Screenshots in
   `docs/screenshots/thread/1b-*.jpg`.
+- Thread mode live proof (2026-11-25, DeepSeek `deepseek-flash`, cap $0.25), example post
+  1xyclzk re-fetched: 269 comments in the archive, 266 downloaded, 266 after cleaning, depth 11,
+  1 image. Logs in `docs/proof/thread-live-run-{1,2,3}.log`.
+  - Analysis 2 (fresh scan, default option "Which compounds are actually worth trying, and for
+    what"): image described, 5 options, 31 entities; labelled 242 of 266, skipped 24 as low
+    value, 1 quote nulled, 0 unknown ids, 0 failed batches. Cost $0.0708 (vision $0.0024, scan
+    $0.0075, labels $0.0531, answer $0.0078), 71,778 input and 41,019 output tokens, 9 calls.
+  - Analysis 3 (Change goal to option c, safety, with a situation): 242 of 242 labels from the
+    cache, 1 model call, $0.0076, all of it the answer.
+  - `scripts/check_analysis.py 2` and `3`: every section recounts identically from
+    labels.jsonl, all 241 quotes are exact pieces of their comments, and neither saved key
+    (deepseek, gemini) appears in any of the 11,463 files under D:\reddit-miner.
+  - Screenshots of the four steps, light and dark: `docs/screenshots/thread/5-*.png` (made on a
+    copy of the data folder; the user's own reddit-miner held the lock).
 - Phase 2 (2026-11-23), live: the OpenRouter model list (476 models) loads and is searchable;
   a request with a made-up key to the real OpenRouter API came back as "OpenRouter refused
   the API key" (HTTP 401). A real key was never entered, so a successful live completion is

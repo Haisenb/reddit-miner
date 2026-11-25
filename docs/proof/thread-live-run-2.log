@@ -1,0 +1,39 @@
+Scan estimate: $0.0086 (images $0.0021)
+Describing the post's image(s) with the vision model
+  1 image description(s) ready
+Scanning the thread
+Scan done: 5 options, 31 entities
+Analysis 2
+
+Summary: The post shares a tier-list graphic (S through D) ranking roughly 35 nootropic compounds, from 9-Me-BC, TAK-653, Cerebrolysin, BPN-14770, intranasal insulin and Peakmantine at the top down to Noopept, Semax and Sunifiram at the bottom, and asks for thoughts on the stack. Commenters mostly dispute the placements (Semax, Noopept, Piracetam, NSI-189, KW-6356, 9-Me-BC), ask what specific compounds are and where to buy them, trade anecdotes about effects and side effects, and argue about evidence quality, safety (especially intranasal insulin), and whether nootropics are worthwhile versus basics like sleep, diet and prescription stimulants.
+Main claim or question: The OP presents a tiered ranking of nootropic compounds (S through D) and invites discussion and critique of that stack.
+Found: stance debate ~60, outcome reports ~45, condition linked ~25, argument threads ~40, open questions ~30
+Options:
+  a) Which compounds are actually worth trying, and for what (default): The thread has many 'what does X do / is X worth it' questions and several shortlists of favorites (e.g. c244, c120, c19, c127), so a reader could ask for a goal-based shortlist rather than the whole tier list. [evidence: c243, c244, c246, c120, c19, c127]
+  b) Real-world effects and side effects people report: Dozens of anecdotes describe what happened on specific compounds, including sleep disruption, tolerance, and non-response (roughly 40+ comments), so a reader could ask for consolidated experience reports. [evidence: c20, c24, c25, c28, c55, c62, c124, c129, c146, c198, c201]
+  c) Safety concerns, especially intranasal insulin and stimulant stacking: A large subthread debates insulin risk (c35-c48) and another warns against combining TAK-653 with stimulants (c147), so a reader could ask specifically about risks and contraindications. [evidence: c35, c38, c41, c45, c47, c147, c189]
+  d) How strong is the human evidence for these compounds: Commenters repeatedly challenge the list on evidence grounds and trade study links (c87-c95, c54-c61, c186-c189), so a reader could ask for an evidence-graded view. [evidence: c87, c88, c92, c95, c57, c60, c186, c187, c189]
+  e) Where to buy these compounds and what they cost: Several comments ask for vendors and prices, with Everychem and Science Bio named (c203-c206, c214-c215, c219, c221, c223, c226), so a reader could ask for sourcing guidance. [evidence: c203, c204, c205, c214, c215, c219, c221, c223, c226]
+Question: Are you mainly looking for a goal-based shortlist of compounds to try, or for safety and evidence information before deciding whether to try any?
+
+Scan cost $0.0098. Next: reddit-miner thread analyze "https://www.reddit.com/r/NooTopics/comments/1xyclzk/thoughts_on_top_tier_nootropic_stack_by_donovanrx/" --option a [--situation "..."]
+Goal: Which compounds are actually worth trying, and for what. The thread has many 'what does X do / is X worth it' questions and several shortlists of favorites (e.g. c244, c120, c19, c127), so a reader could ask for a goal-based shortlist rather than the whole tier list.
+Labels: 242 comments (0 already labelled, 24 skipped as low value), 5 batch(es), $0.0472; the answer $0.0077. Total about $0.0549; spent so far $0.0098 of the $0.25 cap.
+Labels: 242 comments to label, 0 from the cache, 24 skipped as low value, 242 in 5 batch(es).
+  batch 1: 50 labels
+  batch 2: 50 labels
+  batch 3: 50 labels
+  batch 4: 50 labels
+  batch 5: 42 labels, 1 quote(s) not found in the comment
+Labelled 242 of 242 comments (0 from the cache); skipped 24 as low value; 1 quote(s) nulled, 0 label(s) with an unknown id dropped.
+Writing the answer
+Report written to D:\reddit-miner\exports\nootopics\analyses\1xyclzk_2
+
+Analysis 2 done. Labelled 242 of 266; skipped 24 as low value.
+Cost $0.0708 (vision $0.0024, scan $0.0075, label $0.0531, synthesize $0.0078), 9 model calls.
+
+The thread's shortlists point to a few different goals rather than one universal winner. For wakefulness and focus without caffeine redosing, KW-6356 draws the strongest single endorsement (c19) and several personal reports, though the same reports describe sleep problems and next-day crash (c20, c24, c25). For mood, motivation and stimulant-adjacent effects, Semax is the most consistently liked compound (c8, c9, c120, c121), with a few people reporting no effect (c10, c220). For ADHD-type deficits, commenters point to prescription stimulants as the mainstay (c99, c109) and mention bromantane, semax, selank, methylene blue, aniracetam and fasoracetam as adjuncts (c119, c120, c122). For a 'worthwhile research chemicals' shortlist, one commenter names 9-Me-BC, TAK-653, ACD-856, BPN-14770, tropisetron and AF710B (c244), but TAK-653 personal reports are split, with several people noticing little or nothing (c144, c146) and one reporting worse cognition and anxiety when combined with stimulants (c147). Piracetam is contested: some call it underrated (c53, c55, c57) while others say the evidence covers cognitive decline, not healthy users (c54, c60), and two people report no effect (c62, c64). Intranasal insulin is the most consistently warned-against item, with nurses and others flagging hypoglycemia and fatal-overdose risk (c36, c38, c41, c43, c47). Several commenters argue the basics of sleep, diet and exercise matter more than most compounds (c150, c160, c188).
+
+Report: D:\reddit-miner\exports\nootopics\analyses\1xyclzk_2\report.md
+Show it: reddit-miner thread report 2
+exit 0

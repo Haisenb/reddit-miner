@@ -36,6 +36,10 @@ export function ReportCard({ analysis: a, onOpenComment, onNewAnalysis }: {
     <button type="button" className="font-mono text-[12px] text-accent-ink underline underline-offset-2 hover:text-ink"
       onClick={() => r?.meta.comments[cid] && onOpenComment(r.meta.comments[cid])}>{cid}</button>
   );
+  // comment ids inside the model's prose ("(c20, c24)") open the reader too
+  const Prose = ({ text }: { text: string }) => (
+    <>{text.split(/\b(c\d+)\b/).map((part, i) => (i % 2 === 1 && r?.meta.comments[part] ? <Cid key={i} cid={part} /> : part))}</>
+  );
   const Cids = ({ cids, max = 12 }: { cids: string[]; max?: number }) => (
     <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
       {cids.slice(0, max).map((c) => <Cid key={c} cid={c} />)}
@@ -101,7 +105,7 @@ export function ReportCard({ analysis: a, onOpenComment, onNewAnalysis }: {
             {tab === "answer" ? (
               <section role="tabpanel" aria-label="Answer" className="flex flex-col gap-4">
                 {r.meta.goal.user_situation ? <p className="text-[13px] text-muted">Your situation: {r.meta.goal.user_situation}</p> : null}
-                <p className="whitespace-pre-wrap text-[15px] leading-7 text-ink" data-testid="answer-summary">{r.answer.summary}</p>
+                <p className="whitespace-pre-wrap text-[15px] leading-7 text-ink" data-testid="answer-summary"><Prose text={r.answer.summary} /></p>
                 {r.answer.best_fit_for_situation.length > 0 ? (
                   <div className="flex flex-col gap-2">
                     <h3 className="text-[12px] font-semibold uppercase tracking-wide text-faint">Best fit</h3>
@@ -111,8 +115,8 @@ export function ReportCard({ analysis: a, onOpenComment, onNewAnalysis }: {
                           <span className="font-medium text-ink">{names[f.eid] ?? f.eid}</span>
                           <Badge tone={CONFIDENCE[f.confidence] ?? "neutral"}>{f.confidence} confidence</Badge>
                         </div>
-                        <p className="mt-1 text-sm text-ink">{f.why}</p>
-                        {f.confidence_reason ? <p className="mt-0.5 text-[13px] text-muted">{f.confidence_reason}</p> : null}
+                        <p className="mt-1 text-sm text-ink"><Prose text={f.why} /></p>
+                        {f.confidence_reason ? <p className="mt-0.5 text-[13px] text-muted"><Prose text={f.confidence_reason} /></p> : null}
                         <div className="mt-2 flex flex-col gap-1 text-[13px] text-muted">
                           {f.support_cids.length ? <span>Support: <Cids cids={f.support_cids} /></span> : null}
                           {f.against_cids.length ? <span>Against: <Cids cids={f.against_cids} /></span> : null}
@@ -121,11 +125,11 @@ export function ReportCard({ analysis: a, onOpenComment, onNewAnalysis }: {
                     ))}
                   </div>
                 ) : null}
-                {r.answer.what_would_change_this ? <p className="text-sm text-ink"><span className="font-medium">What would change this: </span>{r.answer.what_would_change_this}</p> : null}
+                {r.answer.what_would_change_this ? <p className="text-sm text-ink"><span className="font-medium">What would change this: </span><Prose text={r.answer.what_would_change_this} /></p> : null}
                 <div className="flex flex-col gap-2">
                   <h3 className="text-[12px] font-semibold uppercase tracking-wide text-faint">Caveats</h3>
                   <ul className="flex list-disc flex-col gap-1 pl-5 text-sm text-ink">
-                    {r.answer.caveats.length ? r.answer.caveats.map((c) => <li key={c}>{c}</li>) : <li>None noted.</li>}
+                    {r.answer.caveats.length ? r.answer.caveats.map((c) => <li key={c}><Prose text={c} /></li>) : <li>None noted.</li>}
                   </ul>
                 </div>
                 <p className="text-[13px] text-muted" data-testid="report-coverage">

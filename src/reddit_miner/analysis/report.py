@@ -5,6 +5,7 @@ check_report(), which recomputes every count from labels.jsonl and checks every 
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -23,6 +24,17 @@ def _date(ts: int | None) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d") if ts else "unknown"
 
 
+def strip_eids(text: str, entities: list[dict]) -> str:
+    """Readers should see names, not internal ids: "e3 KW-6356" or "KW-6356 (e3)" becomes
+    "KW-6356", and a lone "e3" becomes its name. Models sometimes keep the id in the text."""
+    names = {e["eid"]: e["name"] for e in entities}
+    for eid, name in sorted(names.items(), key=lambda kv: -len(kv[0])):
+        text = re.sub(rf"\b{eid}\s+(?={re.escape(name)})", "", text)
+        text = re.sub(rf"(?<={re.escape(name)})\s*\({eid}\)", "", text)
+        text = re.sub(rf"\b{eid}\b", name, text)
+    return text
+
+
 def build(*, analysis: dict, post: dict, labels: list[dict], tree: dict, entities: list[dict],
           synthesis: dict, coverage: dict, archive_utc: int | None, images: dict) -> dict:
     clusters = synthesis.get("reason_clusters") or []
@@ -36,6 +48,13 @@ def build(*, analysis: dict, post: dict, labels: list[dict], tree: dict, entitie
         caveats.insert(0, SENSITIVE_CAVEAT.format(pe=evidence["personal_experience"],
                                                   n=len(use), op=evidence["opinion"]))
     answer["caveats"] = caveats
+    for key in ("summary", "what_would_change_this"):
+        answer[key] = strip_eids(answer.get(key) or "", entities)
+    answer["caveats"] = [strip_eids(c, entities) for c in answer["caveats"]]
+    answer["best_fit_for_situation"] = [
+        {**f, "why": strip_eids(f["why"], entities),
+         "confidence_reason": strip_eids(f.get("confidence_reason") or "", entities)}
+        for f in answer.get("best_fit_for_situation") or []]
     cov = {"comments_total": coverage.get("comments_total", 0),
            "labelled": coverage.get("labelled", 0),
            "skipped_low_value": coverage.get("skipped_low_value", 0),
@@ -86,6 +105,10 @@ class _Links:
         rid = self.ids.get(cid)
         return f"[{cid}]({comment_url(self.sub, self.pid, rid)})" if rid else cid
 
+    def text(self, text: str) -> str:
+        """Comment ids written inside the model's prose ("(c20, c24)") become links too."""
+        return re.sub(r"\bc\d+\b", lambda m: self.one(m.group(0)), text or "")
+
     def many(self, cids, limit: int = 12) -> str:
         cids = list(cids)
         out = ", ".join(self.one(c) for c in cids[:limit])
@@ -109,24 +132,24 @@ def render_markdown(report: dict) -> str:
     if goal.get("user_situation"):
         out.append(f"**Your situation:** {goal['user_situation']}")
 
-    out += ["", "## Answer", "", a.get("summary", "")]
+    out += ["", "## Answer", "", links.text(a.get("summary", ""))]
     if a.get("best_fit_for_situation"):
         out += ["", "### Best fit"]
         for f in a["best_fit_for_situation"]:
             why = f["why"].strip()
             why += "" if why.endswith((".", "!", "?")) else "."
             line = (f"- **{names.get(f['eid'], f['eid'])}** ({f['confidence']} confidence): "
-                    f"{why} {f.get('confidence_reason', '')}".rstrip())
+                    + links.text(f"{why} {f.get('confidence_reason', '')}".rstrip()))
             if f.get("support_cids"):
                 line += f" Support: {links.many(f['support_cids'])}."
             if f.get("against_cids"):
                 line += f" Against: {links.many(f['against_cids'])}."
             out.append(line)
     if a.get("what_would_change_this"):
-        out += ["", f"**What would change this:** {a['what_would_change_this']}"]
+        out += ["", f"**What would change this:** {links.text(a['what_would_change_this'])}"]
 
     out += ["", "## Caveats", ""]
-    out += [f"- {c}" for c in a.get("caveats") or []] or ["- None noted."]
+    out += [f"- {links.text(c)}" for c in a.get("caveats") or []] or ["- None noted."]
 
     out += ["", "## Stances", "",
             "| Entity | For | Against | Mixed | Neutral | Of these, personal experience |",

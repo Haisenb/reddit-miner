@@ -103,7 +103,7 @@ def describe(conn: sqlite3.Connection, home: Path, provider: Provider, ctx, info
         try:
             result, call_usage = provider.complete_json(
                 _system(len(todo)), user_content(ctx.post["title"], ctx.post["body"], todo),
-                VisionResult, "vision", max_tokens=min(8192, 600 + est["output_tokens"] * 2))
+                VisionResult, "vision", max_tokens=8192)   # a long tier list needs the room
         except Exception as exc:   # noqa: BLE001 - a vision failure must not stop the analysis
             failed_usage = getattr(exc, "usage", Usage())
             budget.settle(est["usd"] or 0.0, failed_usage)

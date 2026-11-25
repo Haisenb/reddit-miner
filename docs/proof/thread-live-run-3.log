@@ -1,0 +1,16 @@
+New analysis 3 with the scan and labels of analysis 2.
+Goal: Safety concerns, especially intranasal insulin and stimulant stacking. A large subthread debates insulin risk (c35-c48) and another warns against combining TAK-653 with stimulants (c147), so a reader could ask specifically about risks and contraindications.
+Labels: 242 comments (242 already labelled, 24 skipped as low value), 0 batch(es), $0.0000; the answer $0.0077. Total about $0.0077; spent so far $0.0000 of the $0.25 cap.
+Labels: 242 comments to label, 242 from the cache, 24 skipped as low value, 0 in 0 batch(es).
+Labelled 242 of 242 comments (242 from the cache); skipped 24 as low value; 0 quote(s) nulled, 0 label(s) with an unknown id dropped.
+Writing the answer
+Report written to D:\reddit-miner\exports\nootopics\analyses\1xyclzk_3
+
+Analysis 3 done. Labelled 242 of 266; skipped 24 as low value.
+Cost $0.0076 (synthesize $0.0076), 1 model calls.
+
+For a reader already on a prescription stimulant, the thread's safety discussion centres on two things: intranasal insulin and stacking TAK-653 with stimulants. On intranasal insulin, the weight of comment is cautionary: 8 comments are against versus 2 for, with 3 mixed and 3 neutral, and the top-voted voices are nurses and risk warnings (c36, c38, c41, c43) plus a report of significant hypoglycemia in healthy volunteers (c47); the counter-arguments are that intranasal insulin is only partly systemically absorbed (c45) or barely affects blood sugar (c46), and one student nurse disputes the double-checking framing (c39). On TAK-653, the only direct stimulant-stacking reports are adverse: one commenter says combining it with amphetamine or methylphenidate worsened cognition and caused anxiety (c147), another agrees and says Vyvanse made them feel terrible and anxious while modafinil worked better (c148); separately, people who tried TAK-653 report no clear benefit or worsening mood (c144, c146). Elsewhere in the thread, stimulants themselves draw mixed personal reports (benefited 1, mixed 2, adverse 2), including one person saying amphetamine ruined their life (c232) and another saying Vyvanse made them anxious (c148), while others describe stimulants as effective first-line treatment for ADHD (c99, c109). Semax and bromantane are mentioned as changing how amphetamine feels (c121), which is a report of interaction rather than a safety finding.
+
+Report: D:\reddit-miner\exports\nootopics\analyses\1xyclzk_3\report.md
+Show it: reddit-miner thread report 3
+exit 0
