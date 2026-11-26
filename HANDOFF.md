@@ -25,6 +25,7 @@ specified in `SPEC_THREAD_MODE.md` and built in five phases. User-facing documen
 | Thread mode phase 5: Analyze button, CLI, README, proof script, screenshot script, exe rebuilt | Done, committed |
 | Thread mode phase 5: live proof on the example URL (DeepSeek, at the user's choice) | Done, committed |
 | Installer: Setup.exe wizard (Inno Setup), tray program without console, CLI exe | Done, committed |
+| Public release: https://github.com/Haisenb/reddit-miner (MIT, release v0.1.0 with the installer) | Done 2026-11-27. History rewritten to the GitHub noreply email (local `backup-before-rewrite` branch keeps the old one; delete it, never push it). CI workflow `.github/workflows/tests.yml` is committed locally but needs the `workflow` token scope to push: `gh auth refresh -h github.com -s workflow`, then `git push` |
 
 Thread mode is complete. The Windows installer is built and tested (see "Rebuilding the Windows
 program and installer"). Nothing is in progress; the next step is the user's review.
