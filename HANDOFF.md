@@ -1,7 +1,7 @@
 # HANDOFF
 
 Working notes so a fresh session can continue. Updated at every milestone.
-The requirements are in `SPEC.md` (a copy of `reddit-miner-fable-prompt.md`) plus the user's
+The requirements are in `SPEC.md` plus the user's
 later instructions, summarised under "Decisions". Thread mode (AI analysis of one post) is
 specified in `SPEC_THREAD_MODE.md` and built in five phases. User-facing documentation is
 `README.md`.

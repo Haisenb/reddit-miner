@@ -5,6 +5,7 @@
 /reddit_miner.db-*
 /reddit_miner.lock
 /exports/
+/x/
 /signals.yaml
 /signals.nl.yaml
 

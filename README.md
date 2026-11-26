@@ -10,9 +10,25 @@ Data comes from the [Arctic Shift](https://github.com/ArthurHeitmann/arctic_shif
 (not reddit.com) or offline `.zst` dumps, into one SQLite file plus `exports/`. Requirements:
 `SPEC.md`, `SPEC_THREAD_MODE.md`; working notes: `HANDOFF.md`.
 
+Built with Python (FastAPI, SQLite + FTS5, Typer) and a React + TypeScript UI. Everything runs on
+your computer; the 300+ tests need no network and no API key. Windows is the supported platform
+(API keys use Windows Credential Manager, the installer is Windows-only).
+
+![Threads screen: a subreddit's threads ranked by pain score](docs/screenshots/07-threads-table.png)
+
+<details>
+<summary>More screenshots</summary>
+
+![Thread mode report: an answer where every claim links to the comments behind it](docs/screenshots/thread/5-4-report-light.png)
+![Thread mode report, dark theme](docs/screenshots/thread/5-4-report-dark.png)
+![Download progress with coverage and removed share](docs/screenshots/05-run-finished.png)
+
+</details>
+
 ## Install and start
 
-**On any Windows 10/11 PC (no Python needed):** run `RedditMiner-Setup-0.1.0.exe`, approve the
+**On any Windows 10/11 PC (no Python needed):** download `RedditMiner-Setup-0.1.0.exe` from the
+[latest release](https://github.com/Haisenb/reddit-miner/releases/latest), run it, approve the
 administrator prompt and click through the wizard. It installs to Program Files with a Start
 menu entry and an optional desktop shortcut. Start "Reddit Miner": it opens in your browser and
 shows a teal "R" icon by the clock (maybe under the ^ arrow). Click the icon to open the UI
@@ -115,6 +131,11 @@ Author names are never stored: each becomes a salted hash such as `u_ab12cd` (th
 sends the post, the comment text and hashed authors (never usernames) to the AI provider you
 chose; the sidebar says which. API keys live only in Windows Credential Manager. No telemetry.
 
+Reddit content belongs to its authors and to Reddit. This tool is for personal research: respect
+Reddit's terms and the Arctic Shift archive's usage notes, and do not republish raw comment text
+or try to identify people. Thread mode sends comment text to the AI provider you choose, under
+that provider's terms and prices; the budget cap in the app is an estimate, not a guarantee.
+
 ## Windows program, tests, UI
 
 `packaging\build.bat` builds `dist\reddit-miner\` (PyInstaller) and from it the installer
@@ -123,3 +144,7 @@ packaging tools: `uv pip install --python .venv/Scripts/python.exe -e ".[package
 program folder holds `Reddit Miner.exe` (no console, tray icon) and `reddit-miner-cli.exe`, the
 command line tool (`reddit-miner-cli.exe stats r/Bookkeeping`). `python -m pytest` runs every
 test without network access or real API keys. `cd frontend && npm run build` rebuilds the UI.
+
+## License
+
+[MIT](LICENSE).
