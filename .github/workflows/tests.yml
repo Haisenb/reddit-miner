@@ -1,0 +1,20 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  pytest:
+    # Windows because API keys use Windows Credential Manager (keyring) and the app targets Windows.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -e ".[dev]"
+      # Nothing here touches the network or needs an API key. Browser tests (tests/ui) run locally.
+      - run: python -m pytest -q --ignore=tests/ui
